@@ -322,7 +322,7 @@ export default function ProtocolarPage() {
 
       autoTable(doc, {
         startY: 26,
-        head: [['Número', 'Emissor', 'Fazenda', 'Valor', 'Emissão', 'Observação', 'Forma Pag.', 'Vencimento']],
+        head: [['Número', 'Emissor', 'Fazenda', 'Valor', 'Emissão', 'Observação', 'Pedidos', 'Forma Pag.', 'Vencimento']],
         body: notasOrdenadas.map((n: any) => [
           n.numero,
           n.emissor_nome,
@@ -330,10 +330,12 @@ export default function ProtocolarPage() {
           Number(n.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }),
           formatDateBR(n.dt_emissao),
           n.responsavel_pagamento || '—',
+          n.pedidos || '—',
           n.forma_pagamento || '—',
           n.vencimento ? formatDateBR(n.vencimento) : '—',
         ]),
         styles: { fontSize: 8 },
+        columnStyles: { 1: { cellWidth: 50 } },
         headStyles: { fillColor: [16, 185, 129] },
       })
 
