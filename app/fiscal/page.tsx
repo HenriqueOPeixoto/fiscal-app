@@ -143,6 +143,7 @@ export default function FiscalPage() {
       case 'vencimento': return p.vencimento || ''
       case 'criado_por_nome': return p.criado_por_nome || ''
       case 'responsavel_forma_pag': return p.responsavel_forma_pag || ''
+      case 'pedidos': return p.pedidos || ''
       default: return ''
     }
   }
@@ -153,7 +154,7 @@ export default function FiscalPage() {
         const bv = getSortValue(b, sortConfig.key)
         const cmp = typeof av === 'number' && typeof bv === 'number'
           ? av - bv
-          : String(av).localeCompare(String(bv), 'pt-BR')
+          : String(av).localeCompare(String(bv), 'pt-BR', { numeric: sortConfig.key === 'pedidos' })
         return sortConfig.direction === 'asc' ? cmp : -cmp
       })
     : protocolosFiltrados
@@ -332,7 +333,7 @@ export default function FiscalPage() {
                 { label: 'Data Rec.', key: 'data_recebimento' },
                 { label: 'Observação', key: 'responsavel_forma_pag' },
                 { label: 'Forma Pag.', key: null },
-                { label: 'Pedidos', key: null },
+                { label: 'Pedidos', key: 'pedidos' },
                 { label: 'Vencimento', key: 'vencimento' },
                 { label: 'Protocolado por', key: 'criado_por_nome' },
                 { label: 'Status', key: null },
