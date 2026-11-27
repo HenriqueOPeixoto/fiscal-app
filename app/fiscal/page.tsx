@@ -60,6 +60,7 @@ export default function FiscalPage() {
   })
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({ key: '', direction: 'asc' })
   const [concluindo, setConcluindo] = useState<string | null>(null)
+  const [confirmarConclusao, setConfirmarConclusao] = useState<any | null>(null)
   const [estornando, setEstornando] = useState<string | null>(null)
   const [justificativa, setJustificativa] = useState('')
   const [enviandoEstorno, setEnviandoEstorno] = useState(false)
@@ -86,6 +87,7 @@ export default function FiscalPage() {
   }, [filtroStatus, filtros])
 
   async function concluir(protocoloId: string) {
+    setConfirmarConclusao(null)
     setConcluindo(protocoloId)
     await fetch('/api/lancamento', {
       method: 'POST',
@@ -280,6 +282,34 @@ export default function FiscalPage() {
         )}
       </div>
 
+      {/* Modal de confirmação de conclusão */}
+      {confirmarConclusao && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-md shadow-xl">
+            <h2 className="text-lg font-semibold text-white mb-1">Concluir Nota</h2>
+            <p className="text-sm text-slate-400 mb-4">
+              Deseja concluir a nota <span className="text-white font-medium">{confirmarConclusao.numero}</span>
+              {confirmarConclusao.emissor_nome ? <> de <span className="text-white font-medium">{confirmarConclusao.emissor_nome}</span></> : null}?
+            </p>
+            <div className="flex gap-2 mt-4 justify-end">
+              <button
+                onClick={() => setConfirmarConclusao(null)}
+                className="text-sm text-slate-400 hover:text-white px-4 py-2 rounded-lg hover:bg-slate-800 transition-all"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => concluir(confirmarConclusao.id)}
+                autoFocus
+                className="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-all"
+              >
+                Confirmar Conclusão
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal de estorno */}
       {estornando && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
@@ -400,7 +430,7 @@ export default function FiscalPage() {
                   {canAct(p) && !p.concluida ? (
                     <div className="flex gap-1">
                       <button
-                        onClick={() => concluir(p.id)}
+                        onClick={() => setConfirmarConclusao(p)}
                         disabled={concluindo === p.id}
                         className="text-xs text-emerald-400 hover:text-emerald-300 border border-emerald-900/50
                                    hover:border-emerald-700 disabled:opacity-50 px-2.5 py-1 rounded transition-all"
