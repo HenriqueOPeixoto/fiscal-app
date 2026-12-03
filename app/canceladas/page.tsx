@@ -1,34 +1,40 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { useSession } from 'next-auth/react'
+import { useCallback, useEffect, useState } from 'react'
+import { apiFetch, errMsg } from '@/lib/api'
+import { formatBRL, formatDateBR } from '@/lib/format'
+import Pagination, { paginar } from '@/components/ui/Pagination'
+import { ErrorBox, SkeletonRows } from '@/components/ui/Skeleton'
 
 const STATUS_LABEL: Record<string, string> = {
   'Cancelamento de NF-e homologado': 'Cancelamento',
   'NFS-e de Substituição Gerada': 'Substituição',
 }
 
-function formatDateBR(dateStr?: string): string {
-  if (!dateStr) return ''
-  const [y, m, d] = dateStr.slice(0, 10).split('-')
-  return y && m && d ? `${d}-${m}-${y}` : dateStr
-}
+const PAGE_SIZE = 25
+const COLUNAS = ['NF', 'Emissor', 'Fazenda', 'Valor', 'Dt. Emissão', 'Status', 'Importado em']
 
 export default function CanceladasPage() {
-  const { data: session } = useSession()
   const [notas, setNotas] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
+  const [erroCarga, setErroCarga] = useState('')
   const [filtroMes, setFiltroMes] = useState(new Date().toISOString().slice(0, 7))
   const [filtros, setFiltros] = useState({ numero: '', emissor: '', fazenda: '' })
   const [pagina, setPagina] = useState(1)
-  const PAGE_SIZE = 25
 
-  useEffect(() => {
+  const carregar = useCallback(async () => {
     setLoading(true)
-    fetch(`/api/canceladas?mes=${filtroMes}`)
-      .then(r => r.json())
-      .then(data => { setNotas(data); setLoading(false) })
+    setErroCarga('')
+    try {
+      setNotas(await apiFetch(`/api/canceladas?mes=${filtroMes}`))
+    } catch (e) {
+      setErroCarga(errMsg(e, 'Erro ao carregar as notas canceladas'))
+    } finally {
+      setLoading(false)
+    }
   }, [filtroMes])
+
+  useEffect(() => { carregar() }, [carregar])
 
   const notasFiltradas = notas.filter(n => {
     if (filtros.numero && !n.numero.toLowerCase().includes(filtros.numero.toLowerCase())) return false
@@ -40,14 +46,11 @@ export default function CanceladasPage() {
     return true
   })
   const temFiltro = Object.values(filtros).some(v => v !== '')
-
-  const totalPaginas = Math.max(1, Math.ceil(notasFiltradas.length / PAGE_SIZE))
-  const paginaAtual = Math.min(pagina, totalPaginas)
-  const notasPaginadas = notasFiltradas.slice((paginaAtual - 1) * PAGE_SIZE, paginaAtual * PAGE_SIZE)
+  const { totalPaginas, paginaAtual, itens: notasPaginadas } = paginar(notasFiltradas, pagina, PAGE_SIZE)
 
   useEffect(() => {
     setPagina(1)
-  }, [filtros.numero, filtros.emissor, filtros.fazenda, filtroMes])
+  }, [filtros, filtroMes])
 
   return (
     <div className="p-8 max-w-6xl">
@@ -110,7 +113,7 @@ export default function CanceladasPage() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-slate-800">
-              {['NF', 'Emissor', 'Fazenda', 'Valor', 'Dt. Emissão', 'Status', 'Importado em'].map(h => (
+              {COLUNAS.map(h => (
                 <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide">
                   {h}
                 </th>
@@ -118,23 +121,25 @@ export default function CanceladasPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800">
-            {!loading && notasFiltradas.length === 0 && (
+            {loading && <SkeletonRows cols={COLUNAS.length} />}
+            {!loading && erroCarga && (
+              <tr><td colSpan={COLUNAS.length}><ErrorBox message={erroCarga} onRetry={carregar} /></td></tr>
+            )}
+            {!loading && !erroCarga && notasFiltradas.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-10 text-center text-slate-500 text-sm">
+                <td colSpan={COLUNAS.length} className="px-4 py-10 text-center text-slate-500 text-sm">
                   {notas.length === 0 ? 'Nenhuma nota cancelada neste período' : 'Nenhuma nota corresponde aos filtros'}
                 </td>
               </tr>
             )}
-            {notasPaginadas.map((n: any) => (
+            {!loading && notasPaginadas.map((n: any) => (
               <tr key={n.id} className="hover:bg-slate-800/30 transition-colors">
                 <td className="px-4 py-3 text-sm text-white font-medium">{n.numero}</td>
-                <td className="px-4 py-3 text-xs text-slate-400 max-w-[160px] truncate" title={n.emissor_nome}>
+                <td className="px-4 py-3 text-xs text-slate-400 max-w-[200px] truncate" title={n.emissor_nome}>
                   {n.emissor_nome}
                 </td>
                 <td className="px-4 py-3 text-xs text-slate-300">{n.fazenda_nome || n.ie_tomador}</td>
-                <td className="px-4 py-3 text-sm text-white">
-                  {Number(n.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                </td>
+                <td className="px-4 py-3 text-sm text-white">{formatBRL(n.valor)}</td>
                 <td className="px-4 py-3 text-xs text-slate-400">{formatDateBR(n.dt_emissao)}</td>
                 <td className="px-4 py-3">
                   <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
@@ -151,31 +156,7 @@ export default function CanceladasPage() {
           </tbody>
         </table>
 
-        {!loading && notasFiltradas.length > PAGE_SIZE && (
-          <div className="px-5 py-3 border-t border-slate-800 flex items-center justify-between">
-            <span className="text-xs text-slate-500">
-              Página {paginaAtual} de {totalPaginas}
-            </span>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setPagina(p => Math.max(1, p - 1))}
-                disabled={paginaAtual === 1}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white border border-slate-700
-                           hover:border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-all"
-              >
-                Anterior
-              </button>
-              <button
-                onClick={() => setPagina(p => Math.min(totalPaginas, p + 1))}
-                disabled={paginaAtual === totalPaginas}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white border border-slate-700
-                           hover:border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-all"
-              >
-                Próxima
-              </button>
-            </div>
-          </div>
-        )}
+        {!loading && <Pagination pagina={paginaAtual} totalPaginas={totalPaginas} onChange={setPagina} />}
       </div>
     </div>
   )

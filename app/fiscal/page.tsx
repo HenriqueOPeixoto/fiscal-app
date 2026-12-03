@@ -1,101 +1,112 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useSession } from 'next-auth/react'
-
-function formatDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-function formatDateBR(dateStr?: string): string {
-  if (!dateStr) return ''
-  const [y, m, d] = dateStr.slice(0, 10).split('-')
-  return y && m && d ? `${d}-${m}-${y}` : dateStr
-}
-function primeiroDiaMesAtual(): string {
-  const d = new Date()
-  return formatDate(new Date(d.getFullYear(), d.getMonth(), 1))
-}
-function ultimoDiaMesAtual(): string {
-  const d = new Date()
-  return formatDate(new Date(d.getFullYear(), d.getMonth() + 1, 0))
-}
+import { apiFetch, errMsg, jsonBody } from '@/lib/api'
+import {
+  formatBRL, formatDateBR, lerFiltrosSalvos, primeiroDiaMesAtual, salvarFiltros, statusVencimento, ultimoDiaMesAtual,
+} from '@/lib/format'
+import { useToast } from '@/components/ui/Toast'
+import Modal, { ModalCancel, ModalConfirm } from '@/components/ui/Modal'
+import Pagination, { paginar } from '@/components/ui/Pagination'
+import { SortButton, useSort } from '@/components/ui/Sort'
+import { ErrorBox, SkeletonRows } from '@/components/ui/Skeleton'
 
 const FILTROS_STORAGE_KEY = 'fiscal-filtros'
+const PAGE_SIZE = 25
 
-function lerFiltrosSalvos(): any {
-  if (typeof window === 'undefined') return {}
-  try {
-    const raw = sessionStorage.getItem(FILTROS_STORAGE_KEY)
-    return raw ? JSON.parse(raw) : {}
-  } catch {
-    return {}
+type Filtros = {
+  numero: string; emissor: string; fazenda: string
+  dtEmissaoInicio: string; dtEmissaoFim: string
+  vencimentoInicio: string; vencimentoFim: string
+}
+const FILTROS_VAZIOS: Filtros = {
+  numero: '', emissor: '', fazenda: '', dtEmissaoInicio: '', dtEmissaoFim: '', vencimentoInicio: '', vencimentoFim: '',
+}
+
+function getSortValue(p: any, key: string): string | number {
+  switch (key) {
+    case 'numero': return p.numero || ''
+    case 'emissor_nome': return p.emissor_nome || ''
+    case 'fazenda': return p.fazenda_nome || p.ie_tomador || ''
+    case 'valor': return Number(p.valor) || 0
+    case 'dt_emissao': return p.dt_emissao || ''
+    case 'data_recebimento': return p.data_recebimento || ''
+    case 'vencimento': return p.vencimento || ''
+    case 'criado_por_nome': return p.criado_por_nome || ''
+    case 'responsavel_forma_pag': return p.responsavel_forma_pag || ''
+    case 'pedidos': return p.pedidos || ''
+    default: return ''
   }
 }
-function statusVencimento(vencimento?: string): 'vencido' | 'proximo' | null {
-  if (!vencimento) return null
-  const hoje = new Date()
-  hoje.setHours(0, 0, 0, 0)
-  const limite = new Date(hoje)
-  limite.setDate(limite.getDate() + 5)
-  const [y, m, d] = vencimento.slice(0, 10).split('-').map(Number)
-  const venc = new Date(y, m - 1, d)
-  if (venc < hoje) return 'vencido'
-  if (venc <= limite) return 'proximo'
-  return null
-}
+
+const COLUNAS: { label: string; key: string | null }[] = [
+  { label: 'NF', key: 'numero' },
+  { label: 'Emissor', key: 'emissor_nome' },
+  { label: 'Fazenda', key: 'fazenda' },
+  { label: 'Valor', key: 'valor' },
+  { label: 'Data Emissão', key: 'dt_emissao' },
+  { label: 'Data Rec.', key: 'data_recebimento' },
+  { label: 'Observação', key: 'responsavel_forma_pag' },
+  { label: 'Forma Pag.', key: null },
+  { label: 'Pedidos', key: 'pedidos' },
+  { label: 'Vencimento', key: 'vencimento' },
+  { label: 'Protocolado por', key: 'criado_por_nome' },
+  { label: 'Status', key: null },
+  { label: 'Ação', key: null },
+]
 
 export default function FiscalPage() {
   const { data: session } = useSession()
+  const toast = useToast()
   const [protocolos, setProtocolos] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
-  const [filtroStatus, setFiltroStatus] = useState<'todas' | 'pendente' | 'concluida'>(() => lerFiltrosSalvos().filtroStatus ?? 'pendente')
-  const [filtros, setFiltros] = useState<{
-    numero: string; emissor: string; fazenda: string
-    dtEmissaoInicio: string; dtEmissaoFim: string
-    vencimentoInicio: string; vencimentoFim: string
-  }>(() => lerFiltrosSalvos().filtros ?? {
-    numero: '', emissor: '', fazenda: '',
-    dtEmissaoInicio: primeiroDiaMesAtual(), dtEmissaoFim: ultimoDiaMesAtual(),
-    vencimentoInicio: '', vencimentoFim: '',
+  const [erroCarga, setErroCarga] = useState('')
+  const [filtroStatus, setFiltroStatus] = useState<'todas' | 'pendente' | 'concluida'>(
+    () => lerFiltrosSalvos(FILTROS_STORAGE_KEY).filtroStatus ?? 'pendente',
+  )
+  const [filtros, setFiltros] = useState<Filtros>(() => lerFiltrosSalvos(FILTROS_STORAGE_KEY).filtros ?? {
+    ...FILTROS_VAZIOS, dtEmissaoInicio: primeiroDiaMesAtual(), dtEmissaoFim: ultimoDiaMesAtual(),
   })
-  const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({ key: '', direction: 'asc' })
-  const [concluindo, setConcluindo] = useState<string | null>(null)
   const [confirmarConclusao, setConfirmarConclusao] = useState<any | null>(null)
+  const [concluindo, setConcluindo] = useState(false)
   const [estornando, setEstornando] = useState<string | null>(null)
   const [justificativa, setJustificativa] = useState('')
   const [enviandoEstorno, setEnviandoEstorno] = useState(false)
   const [pagina, setPagina] = useState(1)
-  const PAGE_SIZE = 25
 
   const perfil = (session?.user as any)?.perfil
   const userId = (session?.user as any)?.id
 
-  async function carregar() {
+  const carregar = useCallback(async () => {
     setLoading(true)
-    const params = new URLSearchParams({ status: filtroStatus })
-    const data = await fetch(`/api/protocolo?${params}`).then(r => r.json())
-    setProtocolos(data)
-    setLoading(false)
-  }
-
-  useEffect(() => { carregar() }, [filtroStatus])
-
-  useEffect(() => {
+    setErroCarga('')
     try {
-      sessionStorage.setItem(FILTROS_STORAGE_KEY, JSON.stringify({ filtroStatus, filtros }))
-    } catch {}
-  }, [filtroStatus, filtros])
+      const params = new URLSearchParams({ status: filtroStatus })
+      setProtocolos(await apiFetch(`/api/protocolo?${params}`))
+    } catch (e) {
+      setErroCarga(errMsg(e, 'Erro ao carregar as notas'))
+    } finally {
+      setLoading(false)
+    }
+  }, [filtroStatus])
 
-  async function concluir(protocoloId: string) {
-    setConfirmarConclusao(null)
-    setConcluindo(protocoloId)
-    await fetch('/api/lancamento', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ protocoloId, concluida: true }),
-    })
-    setConcluindo(null)
-    carregar()
+  useEffect(() => { carregar() }, [carregar])
+  useEffect(() => { salvarFiltros(FILTROS_STORAGE_KEY, { filtroStatus, filtros }) }, [filtroStatus, filtros])
+
+  async function concluir() {
+    if (!confirmarConclusao) return
+    setConcluindo(true)
+    try {
+      await apiFetch('/api/lancamento', jsonBody('POST', { protocoloId: confirmarConclusao.id, concluida: true }))
+      toast.success(`NF ${confirmarConclusao.numero} concluída`)
+      setConfirmarConclusao(null)
+      carregar()
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao concluir a nota'))
+    } finally {
+      setConcluindo(false)
+    }
   }
 
   function abrirEstorno(protocoloId: string) {
@@ -106,15 +117,17 @@ export default function FiscalPage() {
   async function confirmarEstorno() {
     if (!estornando || !justificativa.trim()) return
     setEnviandoEstorno(true)
-    await fetch(`/api/protocolo/${estornando}`, {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ justificativa: justificativa.trim() }),
-    })
-    setEstornando(null)
-    setJustificativa('')
-    setEnviandoEstorno(false)
-    carregar()
+    try {
+      await apiFetch(`/api/protocolo/${estornando}`, jsonBody('DELETE', { justificativa: justificativa.trim() }))
+      toast.success('Nota estornada para o Compras')
+      setEstornando(null)
+      setJustificativa('')
+      carregar()
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao estornar a nota'))
+    } finally {
+      setEnviandoEstorno(false)
+    }
   }
 
   const protocolosFiltrados = protocolos.filter(p => {
@@ -134,57 +147,21 @@ export default function FiscalPage() {
   })
   const temFiltro = Object.values(filtros).some(v => v !== '')
 
-  function getSortValue(p: any, key: string) {
-    switch (key) {
-      case 'numero': return p.numero || ''
-      case 'emissor_nome': return p.emissor_nome || ''
-      case 'fazenda': return p.fazenda_nome || p.ie_tomador || ''
-      case 'valor': return Number(p.valor) || 0
-      case 'dt_emissao': return p.dt_emissao || ''
-      case 'data_recebimento': return p.data_recebimento || ''
-      case 'vencimento': return p.vencimento || ''
-      case 'criado_por_nome': return p.criado_por_nome || ''
-      case 'responsavel_forma_pag': return p.responsavel_forma_pag || ''
-      case 'pedidos': return p.pedidos || ''
-      default: return ''
-    }
-  }
-
-  const protocolosOrdenados = sortConfig.key
-    ? [...protocolosFiltrados].sort((a, b) => {
-        const av = getSortValue(a, sortConfig.key)
-        const bv = getSortValue(b, sortConfig.key)
-        const cmp = typeof av === 'number' && typeof bv === 'number'
-          ? av - bv
-          : String(av).localeCompare(String(bv), 'pt-BR', { numeric: sortConfig.key === 'pedidos' })
-        return sortConfig.direction === 'asc' ? cmp : -cmp
-      })
-    : protocolosFiltrados
-
-  const totalPaginas = Math.max(1, Math.ceil(protocolosOrdenados.length / PAGE_SIZE))
-  const paginaAtual = Math.min(pagina, totalPaginas)
-  const protocolosPaginados = protocolosOrdenados.slice((paginaAtual - 1) * PAGE_SIZE, paginaAtual * PAGE_SIZE)
+  const { sorted, sortConfig, handleSort } = useSort(protocolosFiltrados, getSortValue, ['pedidos'])
+  const { totalPaginas, paginaAtual, itens: protocolosPaginados } = paginar(sorted, pagina, PAGE_SIZE)
 
   useEffect(() => {
     setPagina(1)
-  }, [filtros.numero, filtros.emissor, filtros.fazenda, filtros.dtEmissaoInicio, filtros.dtEmissaoFim, filtros.vencimentoInicio, filtros.vencimentoFim, sortConfig.key, sortConfig.direction, filtroStatus])
-
-  function handleSort(key: string) {
-    setSortConfig(prev => prev.key === key
-      ? { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
-      : { key, direction: 'asc' })
-  }
-
-  function SortIcon({ column }: { column: string }) {
-    if (sortConfig.key !== column) return <span className="text-slate-600">⇕</span>
-    return <span className="text-emerald-400">{sortConfig.direction === 'asc' ? '▲' : '▼'}</span>
-  }
+  }, [filtros, sortConfig.key, sortConfig.direction, filtroStatus])
 
   const canAct = (p: any) => {
     if (perfil === 'admin') return true
     if (perfil !== 'fiscal') return false
     return !p.responsavel_id || p.responsavel_id === userId
   }
+
+  const inputCls = `bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
+                    focus:outline-none focus:ring-2 focus:ring-emerald-500/30`
 
   return (
     <div className="p-8">
@@ -221,61 +198,36 @@ export default function FiscalPage() {
           <input
             key={key}
             type="text"
-            value={filtros[key as keyof typeof filtros]}
+            value={filtros[key as keyof Filtros]}
             onChange={e => setFiltros(prev => ({ ...prev, [key]: e.target.value }))}
             placeholder={placeholder}
-            className={`${width} bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                        placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/30`}
+            className={`${width} ${inputCls} placeholder:text-slate-600`}
           />
         ))}
         <div className="flex flex-col gap-1">
           <label className="text-xs text-slate-500">Data de Emissão</label>
           <div className="flex items-center gap-1.5">
-            <input
-              type="date"
-              value={filtros.dtEmissaoInicio}
-              onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoInicio: e.target.value }))}
-              className="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                         focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-              title="Data de Emissão (início)"
-            />
-            <span className="text-slate-600 text-xs">até</span>
-            <input
-              type="date"
-              value={filtros.dtEmissaoFim}
-              onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoFim: e.target.value }))}
-              className="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                         focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-              title="Data de Emissão (fim)"
-            />
+            <input type="date" value={filtros.dtEmissaoInicio} title="Data de Emissão (início)" className={inputCls}
+              onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoInicio: e.target.value }))} />
+            <span className="text-slate-500 text-xs">até</span>
+            <input type="date" value={filtros.dtEmissaoFim} title="Data de Emissão (fim)" className={inputCls}
+              onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoFim: e.target.value }))} />
           </div>
         </div>
         <div className="flex flex-col gap-1">
           <label className="text-xs text-slate-500">Vencimento</label>
           <div className="flex items-center gap-1.5">
-            <input
-              type="date"
-              value={filtros.vencimentoInicio}
-              onChange={e => setFiltros(prev => ({ ...prev, vencimentoInicio: e.target.value }))}
-              className="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                         focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-              title="Vencimento (início)"
-            />
-            <span className="text-slate-600 text-xs">até</span>
-            <input
-              type="date"
-              value={filtros.vencimentoFim}
-              onChange={e => setFiltros(prev => ({ ...prev, vencimentoFim: e.target.value }))}
-              className="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                         focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-              title="Vencimento (fim)"
-            />
+            <input type="date" value={filtros.vencimentoInicio} title="Vencimento (início)" className={inputCls}
+              onChange={e => setFiltros(prev => ({ ...prev, vencimentoInicio: e.target.value }))} />
+            <span className="text-slate-500 text-xs">até</span>
+            <input type="date" value={filtros.vencimentoFim} title="Vencimento (fim)" className={inputCls}
+              onChange={e => setFiltros(prev => ({ ...prev, vencimentoFim: e.target.value }))} />
           </div>
         </div>
         {temFiltro && (
           <button
-            onClick={() => setFiltros({ numero: '', emissor: '', fazenda: '', dtEmissaoInicio: '', dtEmissaoFim: '', vencimentoInicio: '', vencimentoFim: '' })}
-            className="text-xs text-slate-500 hover:text-slate-300 px-2 underline"
+            onClick={() => setFiltros(FILTROS_VAZIOS)}
+            className="text-xs text-slate-500 hover:text-slate-300 px-2 py-2 underline"
           >
             Limpar filtros
           </button>
@@ -284,68 +236,50 @@ export default function FiscalPage() {
 
       {/* Modal de confirmação de conclusão */}
       {confirmarConclusao && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-md shadow-xl">
-            <h2 className="text-lg font-semibold text-white mb-1">Concluir Nota</h2>
-            <p className="text-sm text-slate-400 mb-4">
-              Deseja concluir a nota <span className="text-white font-medium">{confirmarConclusao.numero}</span>
-              {confirmarConclusao.emissor_nome ? <> de <span className="text-white font-medium">{confirmarConclusao.emissor_nome}</span></> : null}?
-            </p>
-            <div className="flex gap-2 mt-4 justify-end">
-              <button
-                onClick={() => setConfirmarConclusao(null)}
-                className="text-sm text-slate-400 hover:text-white px-4 py-2 rounded-lg hover:bg-slate-800 transition-all"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={() => concluir(confirmarConclusao.id)}
-                autoFocus
-                className="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-4 py-2 rounded-lg transition-all"
-              >
-                Confirmar Conclusão
-              </button>
-            </div>
-          </div>
-        </div>
+        <Modal
+          title="Concluir Nota"
+          onClose={() => setConfirmarConclusao(null)}
+          busy={concluindo}
+          footer={<>
+            <ModalCancel onClick={() => setConfirmarConclusao(null)} disabled={concluindo} />
+            <ModalConfirm onClick={concluir} disabled={concluindo} autoFocus>
+              {concluindo ? 'Concluindo...' : 'Confirmar Conclusão'}
+            </ModalConfirm>
+          </>}
+        >
+          <p className="text-sm text-slate-400">
+            Deseja concluir a nota <span className="text-white font-medium">{confirmarConclusao.numero}</span>
+            {confirmarConclusao.emissor_nome ? <> de <span className="text-white font-medium">{confirmarConclusao.emissor_nome}</span></> : null}?
+          </p>
+        </Modal>
       )}
 
       {/* Modal de estorno */}
       {estornando && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-md shadow-xl">
-            <h2 className="text-lg font-semibold text-white mb-1">Estornar Nota</h2>
-            <p className="text-sm text-slate-400 mb-4">
-              A nota voltará para o compras. Informe o motivo da devolução.
-            </p>
-            <textarea
-              value={justificativa}
-              onChange={e => setJustificativa(e.target.value)}
-              placeholder="Descreva a divergência encontrada..."
-              rows={4}
-              className="w-full bg-slate-800 border border-slate-700 text-white text-sm rounded-lg px-3 py-2.5
-                         placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500/40 resize-none"
-              autoFocus
-            />
-            <div className="flex gap-2 mt-4 justify-end">
-              <button
-                onClick={() => { setEstornando(null); setJustificativa('') }}
-                disabled={enviandoEstorno}
-                className="text-sm text-slate-400 hover:text-white px-4 py-2 rounded-lg hover:bg-slate-800 transition-all"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={confirmarEstorno}
-                disabled={!justificativa.trim() || enviandoEstorno}
-                className="bg-red-600 hover:bg-red-500 disabled:bg-red-600/30 disabled:cursor-not-allowed
-                           text-white text-sm font-semibold px-4 py-2 rounded-lg transition-all"
-              >
-                {enviandoEstorno ? 'Estornando...' : 'Confirmar Estorno'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Modal
+          title="Estornar Nota"
+          onClose={() => { setEstornando(null); setJustificativa('') }}
+          busy={enviandoEstorno}
+          footer={<>
+            <ModalCancel onClick={() => { setEstornando(null); setJustificativa('') }} disabled={enviandoEstorno} />
+            <ModalConfirm variant="danger" onClick={confirmarEstorno} disabled={!justificativa.trim() || enviandoEstorno}>
+              {enviandoEstorno ? 'Estornando...' : 'Confirmar Estorno'}
+            </ModalConfirm>
+          </>}
+        >
+          <p className="text-sm text-slate-400 mb-4">
+            A nota voltará para o compras. Informe o motivo da devolução.
+          </p>
+          <textarea
+            value={justificativa}
+            onChange={e => setJustificativa(e.target.value)}
+            placeholder="Descreva a divergência encontrada..."
+            rows={4}
+            className="w-full bg-slate-800 border border-slate-700 text-white text-sm rounded-lg px-3 py-2.5
+                       placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-red-500/40 resize-none"
+            autoFocus
+          />
+        </Modal>
       )}
 
       {/* Table */}
@@ -354,71 +288,57 @@ export default function FiscalPage() {
         <table className="w-full">
           <thead>
             <tr className="border-b border-slate-800">
-              {[
-                { label: 'NF', key: 'numero' },
-                { label: 'Emissor', key: 'emissor_nome' },
-                { label: 'Fazenda', key: 'fazenda' },
-                { label: 'Valor', key: 'valor' },
-                { label: 'Data Emissão', key: 'dt_emissao' },
-                { label: 'Data Rec.', key: 'data_recebimento' },
-                { label: 'Observação', key: 'responsavel_forma_pag' },
-                { label: 'Forma Pag.', key: null },
-                { label: 'Pedidos', key: 'pedidos' },
-                { label: 'Vencimento', key: 'vencimento' },
-                { label: 'Protocolado por', key: 'criado_por_nome' },
-                { label: 'Status', key: null },
-                { label: 'Ação', key: null },
-              ].map(({ label, key }) => (
-                <th key={label} className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide">
+              {COLUNAS.map(({ label, key }, i) => (
+                <th
+                  key={label}
+                  className={`px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide whitespace-nowrap ${
+                    i === 0 ? STICKY_LEFT : i === COLUNAS.length - 1 ? STICKY_RIGHT : ''
+                  }`}
+                >
                   {key ? (
-                    <button
-                      onClick={() => handleSort(key)}
-                      className="flex items-center gap-1 hover:text-slate-300"
-                    >
-                      {label} <SortIcon column={key} />
-                    </button>
-                  ) : (
-                    label
-                  )}
+                    <SortButton column={key} sortConfig={sortConfig} onSort={handleSort}>{label}</SortButton>
+                  ) : label}
                 </th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800">
-            {!loading && protocolosFiltrados.length === 0 && (
+            {loading && <SkeletonRows cols={COLUNAS.length} />}
+            {!loading && erroCarga && (
+              <tr><td colSpan={COLUNAS.length}><ErrorBox message={erroCarga} onRetry={carregar} /></td></tr>
+            )}
+            {!loading && !erroCarga && protocolosFiltrados.length === 0 && (
               <tr>
-                <td colSpan={13} className="px-4 py-10 text-center text-slate-500 text-sm">
+                <td colSpan={COLUNAS.length} className="px-4 py-10 text-center text-slate-500 text-sm">
                   {protocolos.length === 0 ? 'Nenhuma nota encontrada' : 'Nenhuma nota corresponde aos filtros'}
                 </td>
               </tr>
             )}
-            {protocolosPaginados.map((p: any) => {
+            {!loading && protocolosPaginados.map((p: any) => {
               const venc = p.concluida ? null : statusVencimento(p.vencimento)
               return (
-              <tr key={p.id} className={`transition-colors ${
+              <tr key={p.id} className={`group transition-colors ${
                 venc === 'vencido' ? 'bg-red-500/5 hover:bg-red-500/10'
                 : venc === 'proximo' ? 'bg-amber-500/5 hover:bg-amber-500/10'
                 : 'hover:bg-slate-800/30'
               }`}>
-                <td className="px-4 py-3 text-sm text-white font-medium">{p.numero}</td>
-                <td className="px-4 py-3 text-xs text-slate-400 max-w-[120px] truncate" title={p.emissor_nome}>{p.emissor_nome}</td>
-                <td className="px-4 py-3 text-xs text-slate-300">{p.fazenda_nome || p.ie_tomador}</td>
-                <td className="px-4 py-3 text-sm text-white">
-                  {Number(p.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                </td>
+                <td className={`px-4 py-3 text-sm text-white font-medium whitespace-nowrap ${STICKY_LEFT}`}>{p.numero}</td>
+                <td className="px-4 py-3 text-xs text-slate-400 max-w-[200px] truncate" title={p.emissor_nome}>{p.emissor_nome}</td>
+                <td className="px-4 py-3 text-xs text-slate-300 whitespace-nowrap">{p.fazenda_nome || p.ie_tomador}</td>
+                <td className="px-4 py-3 text-sm text-white whitespace-nowrap">{formatBRL(p.valor)}</td>
                 <td className="px-4 py-3 text-xs text-slate-400">{formatDateBR(p.dt_emissao)}</td>
                 <td className="px-4 py-3 text-xs text-slate-400">{formatDateBR(p.data_recebimento)}</td>
                 <td className="px-4 py-3 text-xs text-slate-300 max-w-[140px] truncate" title={p.responsavel_forma_pag}>{p.responsavel_forma_pag || '—'}</td>
-                <td className="px-4 py-3 text-xs text-slate-300">{p.forma_pagamento || '—'}</td>
+                <td className="px-4 py-3 text-xs text-slate-300 whitespace-nowrap">{p.forma_pagamento || '—'}</td>
                 <td className="px-4 py-3 text-xs text-slate-300">{p.pedidos || '—'}</td>
                 <td className={`px-4 py-3 text-xs font-semibold ${
                   venc === 'vencido' ? 'text-red-400'
                   : venc === 'proximo' ? 'text-amber-400'
                   : 'text-slate-300 font-normal'
                 }`}>{p.vencimento ? formatDateBR(p.vencimento) : '—'}</td>
-                <td className="px-4 py-3 text-xs text-slate-300">{p.criado_por_nome || '—'}</td>
+                <td className="px-4 py-3 text-xs text-slate-300 whitespace-nowrap">{p.criado_por_nome || '—'}</td>
                 <td className="px-4 py-3">
-                  <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
+                  <span className={`text-xs px-2 py-0.5 rounded-full font-medium whitespace-nowrap ${
                     p.concluida
                       ? 'bg-emerald-500/10 text-emerald-400'
                       : 'bg-amber-500/10 text-amber-400'
@@ -426,17 +346,18 @@ export default function FiscalPage() {
                     {p.concluida ? `✓ ${p.responsavel_nome || ''}` : 'Pendente'}
                   </span>
                 </td>
-                <td className="px-4 py-3 whitespace-nowrap">
-                  {canAct(p) && !p.concluida ? (
+                <td className={`px-4 py-3 whitespace-nowrap ${STICKY_RIGHT}`}>
+                  {canAct(p) ? (
                     <div className="flex gap-1">
-                      <button
-                        onClick={() => setConfirmarConclusao(p)}
-                        disabled={concluindo === p.id}
-                        className="text-xs text-emerald-400 hover:text-emerald-300 border border-emerald-900/50
-                                   hover:border-emerald-700 disabled:opacity-50 px-2.5 py-1 rounded transition-all"
-                      >
-                        {concluindo === p.id ? '...' : 'Concluir'}
-                      </button>
+                      {!p.concluida && (
+                        <button
+                          onClick={() => setConfirmarConclusao(p)}
+                          className="text-xs text-emerald-400 hover:text-emerald-300 border border-emerald-900/50
+                                     hover:border-emerald-700 px-2.5 py-1 rounded transition-all"
+                        >
+                          Concluir
+                        </button>
+                      )}
                       <button
                         onClick={() => abrirEstorno(p.id)}
                         className="text-xs text-red-400 hover:text-red-300 border border-red-900/50
@@ -445,14 +366,6 @@ export default function FiscalPage() {
                         Estornar
                       </button>
                     </div>
-                  ) : canAct(p) && p.concluida ? (
-                    <button
-                      onClick={() => abrirEstorno(p.id)}
-                      className="text-xs text-red-400 hover:text-red-300 border border-red-900/50
-                                 hover:border-red-700 px-2.5 py-1 rounded transition-all"
-                    >
-                      Estornar
-                    </button>
                   ) : (
                     <span className="text-xs text-slate-600">—</span>
                   )}
@@ -464,32 +377,12 @@ export default function FiscalPage() {
         </table>
         </div>
 
-        {!loading && protocolosOrdenados.length > PAGE_SIZE && (
-          <div className="px-5 py-3 border-t border-slate-800 flex items-center justify-between">
-            <span className="text-xs text-slate-500">
-              Página {paginaAtual} de {totalPaginas}
-            </span>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setPagina(p => Math.max(1, p - 1))}
-                disabled={paginaAtual === 1}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white border border-slate-700
-                           hover:border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-all"
-              >
-                Anterior
-              </button>
-              <button
-                onClick={() => setPagina(p => Math.min(totalPaginas, p + 1))}
-                disabled={paginaAtual === totalPaginas}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white border border-slate-700
-                           hover:border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-all"
-              >
-                Próxima
-              </button>
-            </div>
-          </div>
-        )}
+        {!loading && <Pagination pagina={paginaAtual} totalPaginas={totalPaginas} onChange={setPagina} />}
       </div>
     </div>
   )
 }
+
+// Colunas fixas na rolagem horizontal. O fundo opaco evita que o conteúdo rolado apareça por baixo.
+const STICKY_LEFT = 'sticky left-0 z-10 bg-slate-900 shadow-[1px_0_0_0_var(--color-slate-800)]'
+const STICKY_RIGHT = 'sticky right-0 z-10 bg-slate-900 shadow-[-1px_0_0_0_var(--color-slate-800)]'

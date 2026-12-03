@@ -1,7 +1,16 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from 'next-auth/react'
+import { apiFetch, errMsg, jsonBody } from '@/lib/api'
+import {
+  formatBRL, formatDate, formatDateBR, lerFiltrosSalvos, primeiroDiaMesAtual, salvarFiltros, ultimoDiaMesAtual,
+} from '@/lib/format'
+import { useToast } from '@/components/ui/Toast'
+import Modal, { ModalCancel, ModalConfirm } from '@/components/ui/Modal'
+import Pagination, { paginar } from '@/components/ui/Pagination'
+import { SortButton, useSort } from '@/components/ui/Sort'
+import { ErrorBox, SkeletonList } from '@/components/ui/Skeleton'
 
 type ExtraFields = {
   responsavel: string
@@ -10,113 +19,121 @@ type ExtraFields = {
   vencimento: string
 }
 
+type Filtros = {
+  numero: string; emissor: string; fazenda: string; responsavel: string
+  dtEmissaoInicio: string; dtEmissaoFim: string
+}
+
+const FILTROS_VAZIOS: Filtros = { numero: '', emissor: '', fazenda: '', responsavel: '', dtEmissaoInicio: '', dtEmissaoFim: '' }
+const FILTROS_STORAGE_KEY = 'protocolar-filtros'
+const PAGE_SIZE = 25
+
+const FORMAS_PAGAMENTO = [
+  'BOLETO', 'PIX', 'TRANSFERÊNCIA', 'REMESSA ENTREGA FUTURA', 'PAGA', 'GARANTIA', 'DEVOLUÇÃO', 'OUTRAS SAÍDAS', 'FECHAMENTO',
+]
+
+// Mesma grade para cabeçalho e linhas: checkbox | número | emissor | fazenda | valor | emissão | menu
+const GRID = 'grid grid-cols-[1rem_6.5rem_minmax(0,1fr)_9rem_8rem_5.5rem_1.75rem] gap-x-4 items-center'
+
 const emptyExtra = (): ExtraFields => ({ responsavel: '', formaPagamento: '', pedidos: '', vencimento: '' })
 
-function formatDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-function primeiroDiaMesAtual(): string {
-  const d = new Date()
-  return formatDate(new Date(d.getFullYear(), d.getMonth(), 1))
-}
-function ultimoDiaMesAtual(): string {
-  const d = new Date()
-  return formatDate(new Date(d.getFullYear(), d.getMonth() + 1, 0))
-}
-function formatDateBR(dateStr?: string): string {
-  if (!dateStr) return ''
-  const [y, m, d] = dateStr.slice(0, 10).split('-')
-  return y && m && d ? `${d}-${m}-${y}` : dateStr
-}
-
-const FILTROS_STORAGE_KEY = 'protocolar-filtros'
-
-function lerFiltrosSalvos(): any {
-  if (typeof window === 'undefined') return {}
-  try {
-    const raw = sessionStorage.getItem(FILTROS_STORAGE_KEY)
-    return raw ? JSON.parse(raw) : {}
-  } catch {
-    return {}
+function extraFromNota(nota: any): ExtraFields {
+  return {
+    responsavel: nota.responsavel_pagamento || '',
+    formaPagamento: nota.forma_pagamento || '',
+    pedidos: nota.pedidos || '',
+    vencimento: nota.vencimento || '',
   }
 }
 
+function getSortValue(nota: any, key: string): string | number {
+  switch (key) {
+    case 'numero': return nota.numero || ''
+    case 'emissor_nome': return nota.emissor_nome || ''
+    case 'fazenda': return nota.fazenda_nome || nota.ie_tomador || ''
+    case 'valor': return Number(nota.valor) || 0
+    case 'dt_emissao': return nota.dt_emissao || ''
+    default: return ''
+  }
+}
+
+type RowState = 'saving' | 'saved' | 'erro'
+
 export default function ProtocolarPage() {
   const { data: session } = useSession()
+  const toast = useToast()
+  const perfil = (session?.user as any)?.perfil
+
   const [notas, setNotas] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
+  const [erroCarga, setErroCarga] = useState('')
   const [selecionadas, setSelecionadas] = useState<Set<string>>(new Set())
   const [dataRecebimento, setDataRecebimento] = useState('')
   const [extraFields, setExtraFields] = useState<Record<string, ExtraFields>>({})
-  const [salvando, setSalvando] = useState(false)
-  const [resultado, setResultado] = useState<string>('')
-  const [tentouProtocolar, setTentouProtocolar] = useState(false)
-  // per-nota "salvar rascunho" state: saving | saved | erro
-  const [rowState, setRowState] = useState<Record<string, 'saving' | 'saved' | 'erro'>>({})
-  const [fazendas, setFazendas] = useState<{ id: string; nome: string; ie_tomador: string }[]>([])
   const [ieDraft, setIeDraft] = useState<Record<string, string>>({})
-  const [filtros, setFiltros] = useState<{
-    numero: string; emissor: string; fazenda: string; responsavel: string
-    dtEmissaoInicio: string; dtEmissaoFim: string
-  }>(() => lerFiltrosSalvos().filtros ?? {
-    numero: '', emissor: '', fazenda: '', responsavel: '',
-    dtEmissaoInicio: primeiroDiaMesAtual(), dtEmissaoFim: ultimoDiaMesAtual(),
+  const [rowState, setRowState] = useState<Record<string, RowState>>({})
+  const [fazendas, setFazendas] = useState<{ id: string; nome: string; ie_tomador: string }[]>([])
+  const [salvando, setSalvando] = useState(false)
+  const [tentouProtocolar, setTentouProtocolar] = useState(false)
+  const [filtros, setFiltros] = useState<Filtros>(() => lerFiltrosSalvos(FILTROS_STORAGE_KEY).filtros ?? {
+    ...FILTROS_VAZIOS, dtEmissaoInicio: primeiroDiaMesAtual(), dtEmissaoFim: ultimoDiaMesAtual(),
   })
-  const [somenteEstornadas, setSomenteEstornadas] = useState<boolean>(() => !!lerFiltrosSalvos().somenteEstornadas)
-  const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({ key: '', direction: 'asc' })
+  const [somenteEstornadas, setSomenteEstornadas] = useState<boolean>(() => !!lerFiltrosSalvos(FILTROS_STORAGE_KEY).somenteEstornadas)
   const [cancelandoNota, setCancelandoNota] = useState<{ id: string; numero: string } | null>(null)
   const [cancelarStatus, setCancelarStatus] = useState('Cancelamento de NF-e homologado')
   const [cancelarLoading, setCancelarLoading] = useState(false)
   const [confirmandoExclusao, setConfirmandoExclusao] = useState(false)
   const [excluindo, setExcluindo] = useState(false)
   const [pagina, setPagina] = useState(1)
-  const PAGE_SIZE = 25
   const [gerandoPdf, setGerandoPdf] = useState(false)
+  const [menuAberto, setMenuAberto] = useState<string | null>(null)
+  const [lote, setLote] = useState({ formaPagamento: '', ie: '', vencimento: '' })
+  const [aplicandoLote, setAplicandoLote] = useState(false)
+  const savedTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
-  const perfil = (session?.user as any)?.perfil
-
-  async function carregarNotas() {
-    const data = await fetch('/api/notas?semProtocolo=true').then(r => r.json())
-    setNotas(data)
-    // Pre-fill from saved nota values, keep any unsaved edits already in state
-    setExtraFields(prev => {
-      const next = { ...prev }
-      for (const nota of data) {
-        if (!prev[nota.id]) {
-          next[nota.id] = {
-            responsavel: nota.responsavel_pagamento || '',
-            formaPagamento: nota.forma_pagamento || '',
-            pedidos: nota.pedidos || '',
-            vencimento: nota.vencimento || '',
-          }
+  const carregarNotas = useCallback(async () => {
+    setErroCarga('')
+    try {
+      const data: any[] = await apiFetch('/api/notas?semProtocolo=true')
+      setNotas(data)
+      // Preenche com os valores salvos, mantendo edições locais ainda não salvas
+      setExtraFields(prev => {
+        const next = { ...prev }
+        for (const nota of data) {
+          if (!prev[nota.id]) next[nota.id] = extraFromNota(nota)
         }
-      }
-      return next
-    })
-    setLoading(false)
-  }
-
-  useEffect(() => {
-    carregarNotas()
-    fetch('/api/data-servidor').then(r => r.json()).then(d => setDataRecebimento(d.hoje))
-    fetch('/api/fazendas').then(r => r.json()).then(setFazendas)
+        return next
+      })
+    } catch (e) {
+      setErroCarga(errMsg(e, 'Erro ao carregar as notas'))
+    } finally {
+      setLoading(false)
+    }
   }, [])
 
   useEffect(() => {
-    try {
-      sessionStorage.setItem(FILTROS_STORAGE_KEY, JSON.stringify({ filtros, somenteEstornadas }))
-    } catch {}
+    if (perfil === 'fiscal') return
+    carregarNotas()
+    apiFetch<{ hoje: string }>('/api/data-servidor').then(d => setDataRecebimento(d.hoje)).catch(() => {})
+    apiFetch('/api/fazendas').then(setFazendas).catch(e => toast.error(errMsg(e, 'Erro ao carregar as fazendas')))
+  }, [perfil, carregarNotas, toast])
+
+  useEffect(() => {
+    salvarFiltros(FILTROS_STORAGE_KEY, { filtros, somenteEstornadas })
   }, [filtros, somenteEstornadas])
 
-  if (perfil === 'fiscal') {
-    return (
-      <div className="p-8">
-        <div className="bg-red-500/10 border border-red-500/20 text-red-400 rounded-xl p-5 text-sm">
-          Acesso restrito ao departamento de Compras.
-        </div>
-      </div>
-    )
-  }
+  // Fecha o menu "⋯" ao clicar fora
+  useEffect(() => {
+    if (!menuAberto) return
+    const fechar = () => setMenuAberto(null)
+    document.addEventListener('mousedown', fechar)
+    return () => document.removeEventListener('mousedown', fechar)
+  }, [menuAberto])
+
+  useEffect(() => {
+    const timers = savedTimers.current
+    return () => { Object.values(timers).forEach(clearTimeout) }
+  }, [])
 
   const notasFiltradas = notas.filter(n => {
     if (filtros.numero && !n.numero.toLowerCase().includes(filtros.numero.toLowerCase())) return false
@@ -134,45 +151,23 @@ export default function ProtocolarPage() {
   })
   const temFiltro = somenteEstornadas || Object.values(filtros).some(v => v !== '')
 
-  function getSortValue(nota: any, key: string) {
-    switch (key) {
-      case 'numero': return nota.numero || ''
-      case 'emissor_nome': return nota.emissor_nome || ''
-      case 'fazenda': return nota.fazenda_nome || nota.ie_tomador || ''
-      case 'valor': return Number(nota.valor) || 0
-      case 'dt_emissao': return nota.dt_emissao || ''
-      default: return ''
-    }
-  }
-
-  const notasOrdenadas = sortConfig.key
-    ? [...notasFiltradas].sort((a, b) => {
-        const av = getSortValue(a, sortConfig.key)
-        const bv = getSortValue(b, sortConfig.key)
-        const cmp = typeof av === 'number' && typeof bv === 'number'
-          ? av - bv
-          : String(av).localeCompare(String(bv), 'pt-BR')
-        return sortConfig.direction === 'asc' ? cmp : -cmp
-      })
-    : notasFiltradas
-
-  const totalPaginas = Math.max(1, Math.ceil(notasOrdenadas.length / PAGE_SIZE))
-  const paginaAtual = Math.min(pagina, totalPaginas)
-  const notasPaginadas = notasOrdenadas.slice((paginaAtual - 1) * PAGE_SIZE, paginaAtual * PAGE_SIZE)
+  const { sorted: notasOrdenadas, sortConfig, handleSort } = useSort(notasFiltradas, getSortValue)
+  const { totalPaginas, paginaAtual, itens: notasPaginadas } = paginar(notasOrdenadas, pagina, PAGE_SIZE)
 
   useEffect(() => {
     setPagina(1)
-  }, [filtros.numero, filtros.emissor, filtros.fazenda, filtros.responsavel, filtros.dtEmissaoInicio, filtros.dtEmissaoFim, somenteEstornadas, sortConfig.key, sortConfig.direction])
+  }, [filtros, somenteEstornadas, sortConfig.key, sortConfig.direction])
 
-  function handleSort(key: string) {
-    setSortConfig(prev => prev.key === key
-      ? { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' }
-      : { key, direction: 'asc' })
-  }
+  // ---- Hooks acima; a partir daqui pode haver retorno antecipado ----
 
-  function SortIcon({ column }: { column: string }) {
-    if (sortConfig.key !== column) return <span className="text-slate-600">⇕</span>
-    return <span className="text-emerald-400">{sortConfig.direction === 'asc' ? '▲' : '▼'}</span>
+  if (perfil === 'fiscal') {
+    return (
+      <div className="p-8">
+        <div className="bg-red-500/10 border border-red-500/20 text-red-400 rounded-xl p-5 text-sm">
+          Acesso restrito ao departamento de Compras.
+        </div>
+      </div>
+    )
   }
 
   function getExtra(notaId: string): ExtraFields {
@@ -180,7 +175,7 @@ export default function ProtocolarPage() {
   }
 
   function setExtra(notaId: string, patch: Partial<ExtraFields>) {
-    setExtraFields(prev => ({ ...prev, [notaId]: { ...getExtra(notaId), ...patch } }))
+    setExtraFields(prev => ({ ...prev, [notaId]: { ...(prev[notaId] ?? emptyExtra()), ...patch } }))
   }
 
   function getIeDraft(nota: any): string {
@@ -198,29 +193,58 @@ export default function ProtocolarPage() {
     )
   }
 
-  async function salvarNota(notaId: string) {
+  function marcarRow(notaId: string, state: RowState | null) {
+    clearTimeout(savedTimers.current[notaId])
+    setRowState(prev => {
+      const next = { ...prev }
+      if (state) next[notaId] = state
+      else delete next[notaId]
+      return next
+    })
+    if (state === 'saved') {
+      savedTimers.current[notaId] = setTimeout(() => marcarRow(notaId, null), 2000)
+    }
+  }
+
+  /**
+   * Salva os campos da nota. `override` carrega valores que acabaram de mudar e ainda
+   * não chegaram ao estado (o setState é assíncrono). Retorna true se salvou.
+   */
+  async function salvarNota(notaId: string, override?: { extra?: Partial<ExtraFields>; ie?: string }): Promise<boolean> {
     const nota = notas.find(n => n.id === notaId)
-    if (!nota) return
-    const extra = getExtra(notaId)
-    setRowState(prev => ({ ...prev, [notaId]: 'saving' }))
-    const res = await fetch(`/api/notas/${notaId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    if (!nota) return false
+    const extra = { ...getExtra(notaId), ...override?.extra }
+    const ie = override?.ie ?? getIeDraft(nota)
+    marcarRow(notaId, 'saving')
+    try {
+      await apiFetch(`/api/notas/${notaId}`, jsonBody('PATCH', {
         responsavelPagamento: extra.responsavel,
-        ieTomador: getIeDraft(nota),
+        ieTomador: ie,
         formaPagamento: extra.formaPagamento,
         pedidos: extra.pedidos,
         vencimento: extra.vencimento,
-      }),
-    })
-    if (res.ok) {
-      setRowState(prev => ({ ...prev, [notaId]: 'saved' }))
+      }))
+      // Atualiza a nota localmente (sem recarregar a lista inteira)
+      const fazendaNome = fazendas.find(f => f.ie_tomador === ie)?.nome
+      setNotas(prev => prev.map(n => n.id !== notaId ? n : {
+        ...n,
+        responsavel_pagamento: extra.responsavel.trim() || null,
+        forma_pagamento: extra.formaPagamento || null,
+        pedidos: extra.pedidos.trim() || null,
+        vencimento: extra.vencimento || null,
+        ie_tomador: ie || null,
+        fazenda_nome: fazendaNome ?? (ie ? n.fazenda_nome : null),
+      }))
+      setExtra(notaId, {
+        responsavel: extra.responsavel.trim(),
+        pedidos: extra.pedidos.trim(),
+      })
       setIeDraft(prev => { const n = { ...prev }; delete n[notaId]; return n })
-      setTimeout(() => setRowState(prev => { const n = { ...prev }; delete n[notaId]; return n }), 2000)
-      await carregarNotas()
-    } else {
-      setRowState(prev => ({ ...prev, [notaId]: 'erro' }))
+      marcarRow(notaId, 'saved')
+      return true
+    } catch {
+      marcarRow(notaId, 'erro')
+      return false
     }
   }
 
@@ -233,53 +257,74 @@ export default function ProtocolarPage() {
     setSelecionadas(next)
   }
 
-  const selecionadasSemForma = Array.from(selecionadas).filter(
-    id => !getExtra(id).formaPagamento.trim()
-  )
-  const selecionadasSemIE = Array.from(selecionadas).filter(
-    id => !notas.find(n => n.id === id)?.ie_tomador
-  )
+  const selecionadasSemForma = Array.from(selecionadas).filter(id => !getExtra(id).formaPagamento.trim())
+  const selecionadasSemIE = Array.from(selecionadas).filter(id => !notas.find(n => n.id === id)?.ie_tomador)
   const podeProtocolar = selecionadas.size > 0 && selecionadasSemForma.length === 0 && selecionadasSemIE.length === 0
+  const loteVazio = !lote.formaPagamento && !lote.ie && !lote.vencimento
+
+  async function aplicarLote() {
+    if (loteVazio || !selecionadas.size) return
+    setAplicandoLote(true)
+    const patch: Partial<ExtraFields> = {}
+    if (lote.formaPagamento) patch.formaPagamento = lote.formaPagamento
+    if (lote.vencimento) patch.vencimento = lote.vencimento
+
+    const ids = Array.from(selecionadas)
+    for (const id of ids) {
+      setExtra(id, patch)
+      if (lote.ie) setIeDraft(prev => ({ ...prev, [id]: lote.ie }))
+    }
+    const resultados = await Promise.all(ids.map(id => salvarNota(id, { extra: patch, ie: lote.ie || undefined })))
+    const ok = resultados.filter(Boolean).length
+    const erros = resultados.length - ok
+    if (erros) toast.error(`${ok} nota(s) atualizada(s), ${erros} com erro`)
+    else toast.success(`${ok} nota(s) atualizada(s)`)
+    setLote({ formaPagamento: '', ie: '', vencimento: '' })
+    setAplicandoLote(false)
+  }
 
   async function confirmarCancelar() {
     if (!cancelandoNota) return
     setCancelarLoading(true)
-    await fetch(`/api/notas/${cancelandoNota.id}/cancelar`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: cancelarStatus }),
-    })
-    setCancelandoNota(null)
-    setCancelarLoading(false)
-    setSelecionadas(prev => { const n = new Set(prev); n.delete(cancelandoNota.id); return n })
-    await carregarNotas()
+    try {
+      await apiFetch(`/api/notas/${cancelandoNota.id}/cancelar`, jsonBody('POST', { status: cancelarStatus }))
+      toast.success(`NF ${cancelandoNota.numero} movida para Canceladas`)
+      setSelecionadas(prev => { const n = new Set(prev); n.delete(cancelandoNota.id); return n })
+      setCancelandoNota(null)
+      await carregarNotas()
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao cancelar a nota'))
+    } finally {
+      setCancelarLoading(false)
+    }
   }
 
   async function handleProtocolar() {
     setTentouProtocolar(true)
     if (!podeProtocolar) return
     setSalvando(true)
-    setResultado('')
 
-    let ok = 0, erros = 0
+    let ok = 0
+    const falhas: string[] = []
     for (const notaId of selecionadas) {
       const extra = getExtra(notaId)
-      const res = await fetch('/api/protocolo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      try {
+        await apiFetch('/api/protocolo', jsonBody('POST', {
           notaId,
           responsavelFormaPag: extra.responsavel || null,
           formaPagamento: extra.formaPagamento,
           pedidos: extra.pedidos || null,
           vencimento: extra.vencimento || null,
-        }),
-      })
-      if (res.ok) ok++
-      else erros++
+        }))
+        ok++
+      } catch (e) {
+        const numero = notas.find(n => n.id === notaId)?.numero ?? notaId
+        falhas.push(`NF ${numero}: ${errMsg(e)}`)
+      }
     }
 
-    setResultado(`${ok} nota(s) protocolada(s)${erros ? `, ${erros} com erro` : ''}`)
+    if (ok) toast.success(`${ok} nota(s) protocolada(s)`)
+    if (falhas.length) toast.error(`${falhas.length} com erro — ${falhas.slice(0, 3).join('; ')}${falhas.length > 3 ? '…' : ''}`)
     setSelecionadas(new Set())
     setExtraFields({})
     setTentouProtocolar(false)
@@ -291,11 +336,15 @@ export default function ProtocolarPage() {
     setExcluindo(true)
     let ok = 0, erros = 0
     for (const notaId of selecionadas) {
-      const res = await fetch(`/api/notas/${notaId}`, { method: 'DELETE' })
-      if (res.ok) ok++
-      else erros++
+      try {
+        await apiFetch(`/api/notas/${notaId}`, { method: 'DELETE' })
+        ok++
+      } catch {
+        erros++
+      }
     }
-    setResultado(`${ok} nota(s) excluída(s)${erros ? `, ${erros} com erro` : ''}`)
+    if (ok) toast.success(`${ok} nota(s) excluída(s)`)
+    if (erros) toast.error(`${erros} nota(s) não puderam ser excluídas`)
     setSelecionadas(new Set())
     setExtraFields({})
     setConfirmandoExclusao(false)
@@ -327,7 +376,7 @@ export default function ProtocolarPage() {
           n.numero,
           n.emissor_nome,
           n.fazenda_nome || n.ie_tomador || '—',
-          Number(n.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }),
+          formatBRL(n.valor),
           formatDateBR(n.dt_emissao),
           n.responsavel_pagamento || '—',
           n.pedidos || '—',
@@ -349,58 +398,109 @@ export default function ProtocolarPage() {
     } catch (e) {
       console.error('Erro ao gerar PDF:', e)
       novaJanela?.close()
+      toast.error('Erro ao gerar o PDF')
     } finally {
       setGerandoPdf(false)
     }
   }
 
+  const inputFiltro = `bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
+                       placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/30`
+  const inputRow = `bg-slate-800 border border-slate-700 text-white text-xs rounded-lg px-2.5 py-1.5
+                    placeholder:text-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500/50`
+  const todasSelecionadas = notasFiltradas.length > 0 && notasFiltradas.every(n => selecionadas.has(n.id))
+
   return (
     <div className="p-8 max-w-6xl">
-      <div className="mb-8">
+      <div className="mb-6">
         <h1 className="text-2xl font-semibold text-white">Protocolar Notas</h1>
         <p className="text-slate-400 text-sm mt-1">
-          Selecione as notas recebidas e registre para o departamento fiscal
+          Preencha e salve os dados de cada nota, selecione as recebidas e protocole para o fiscal
         </p>
       </div>
 
-      {/* Global form */}
-      <div className="sticky top-0 z-20 bg-slate-900 border border-slate-800 rounded-xl p-5 mb-6 flex gap-4 flex-wrap items-end shadow-lg shadow-black/20">
-        <div>
-          <label className="block text-xs font-medium text-slate-400 mb-1.5">Data de Recebimento</label>
-          <div className="bg-slate-800/50 border border-slate-800 text-slate-300 text-sm rounded-lg px-3 py-2">
-            {dataRecebimento ? formatDateBR(dataRecebimento) : '—'}
+      {/* Barra de ações (fixa) */}
+      <div className="sticky top-0 z-20 bg-slate-900 border border-slate-800 rounded-xl mb-6 shadow-lg shadow-black/20">
+        <div className="p-4 flex gap-4 flex-wrap items-end">
+          <div>
+            <label className="block text-xs font-medium text-slate-400 mb-1.5">Data de Recebimento</label>
+            <div className="bg-slate-800/50 border border-slate-800 text-slate-300 text-sm rounded-lg px-3 py-2">
+              {dataRecebimento ? formatDateBR(dataRecebimento) : '—'}
+            </div>
           </div>
-        </div>
-        <div className="flex flex-col gap-1">
-          <div className="flex gap-2">
+          <div className="flex flex-col gap-1">
             <button
               onClick={handleProtocolar}
               disabled={!selecionadas.size || salvando}
-              className="bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/30 disabled:cursor-not-allowed
-                         text-slate-950 font-semibold rounded-lg px-5 py-2 text-sm transition-all"
+              className="bg-emerald-500 hover:brightness-110 disabled:bg-emerald-500/30 disabled:cursor-not-allowed
+                         text-on-accent font-semibold rounded-lg px-5 py-2 text-sm transition-all"
             >
-              {salvando ? 'Salvando...' : `Protocolar (${selecionadas.size})`}
-            </button>
-            <button
-              onClick={() => setConfirmandoExclusao(true)}
-              disabled={!selecionadas.size || salvando}
-              className="bg-red-600 hover:bg-red-500 disabled:bg-red-600/30 disabled:cursor-not-allowed
-                         text-white font-semibold rounded-lg px-5 py-2 text-sm transition-all"
-            >
-              {`Excluir (${selecionadas.size})`}
+              {salvando ? 'Protocolando...' : `Protocolar (${selecionadas.size})`}
             </button>
           </div>
-          {tentouProtocolar && selecionadasSemForma.length > 0 && (
-            <p className="text-xs text-red-400">
-              {selecionadasSemForma.length} nota(s) sem Forma de Pagamento definida
-            </p>
-          )}
-          {tentouProtocolar && selecionadasSemIE.length > 0 && (
-            <p className="text-xs text-red-400">
-              {selecionadasSemIE.length} nota(s) sem IE da fazenda informada
-            </p>
-          )}
+          <div className="flex flex-col gap-0.5 self-center">
+            {tentouProtocolar && selecionadasSemForma.length > 0 && (
+              <p className="text-xs text-red-400">{selecionadasSemForma.length} nota(s) sem Forma de Pagamento</p>
+            )}
+            {tentouProtocolar && selecionadasSemIE.length > 0 && (
+              <p className="text-xs text-red-400">{selecionadasSemIE.length} nota(s) sem Fazenda (IE)</p>
+            )}
+          </div>
+          <button
+            onClick={() => setConfirmandoExclusao(true)}
+            disabled={!selecionadas.size || salvando}
+            className="ml-auto px-3 py-2 text-xs rounded-lg border border-slate-700 text-slate-400
+                       hover:text-red-400 hover:border-red-500/40 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+          >
+            Excluir selecionadas
+          </button>
         </div>
+
+        {/* Edição em lote */}
+        {selecionadas.size > 0 && (
+          <div className="px-4 py-3 border-t border-slate-800 flex gap-3 flex-wrap items-center bg-slate-950/40 rounded-b-xl">
+            <span className="text-xs text-slate-400">
+              Aplicar às <span className="text-white font-medium">{selecionadas.size}</span> selecionada(s):
+            </span>
+            <select
+              value={lote.formaPagamento}
+              onChange={e => setLote(prev => ({ ...prev, formaPagamento: e.target.value }))}
+              className={`${inputRow} w-44`}
+            >
+              <option value="">Forma de pagamento…</option>
+              {FORMAS_PAGAMENTO.map(f => <option key={f} value={f}>{f}</option>)}
+            </select>
+            <select
+              value={lote.ie}
+              onChange={e => setLote(prev => ({ ...prev, ie: e.target.value }))}
+              className={`${inputRow} w-44`}
+            >
+              <option value="">Fazenda…</option>
+              {fazendas.map(f => <option key={f.id} value={f.ie_tomador}>{f.nome}</option>)}
+            </select>
+            <input
+              type="date"
+              value={lote.vencimento}
+              onChange={e => setLote(prev => ({ ...prev, vencimento: e.target.value }))}
+              title="Vencimento"
+              className={inputRow}
+            />
+            <button
+              onClick={aplicarLote}
+              disabled={loteVazio || aplicandoLote}
+              className="px-3 py-1.5 text-xs font-medium rounded-lg border border-emerald-500/40 text-emerald-400
+                         hover:bg-emerald-500/10 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+            >
+              {aplicandoLote ? 'Salvando...' : 'Aplicar e salvar'}
+            </button>
+            <button
+              onClick={() => setSelecionadas(new Set())}
+              className="ml-auto text-xs text-slate-500 hover:text-slate-300 underline"
+            >
+              Limpar seleção
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Filtros */}
@@ -414,31 +514,21 @@ export default function ProtocolarPage() {
           <input
             key={key}
             type="text"
-            value={filtros[key as keyof typeof filtros]}
+            value={filtros[key as keyof Filtros]}
             onChange={e => setFiltros(prev => ({ ...prev, [key]: e.target.value }))}
             placeholder={placeholder}
-            className={`${width} bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                        placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/30`}
+            className={`${width} ${inputFiltro}`}
           />
         ))}
-        <div className="flex items-center gap-1.5">
-          <input
-            type="date"
-            value={filtros.dtEmissaoInicio}
-            onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoInicio: e.target.value }))}
-            className="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                       focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-            title="Data de Emissão (início)"
-          />
-          <span className="text-slate-600 text-xs">até</span>
-          <input
-            type="date"
-            value={filtros.dtEmissaoFim}
-            onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoFim: e.target.value }))}
-            className="bg-slate-900 border border-slate-700 text-white text-sm rounded-lg px-3 py-2
-                       focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
-            title="Data de Emissão (fim)"
-          />
+        <div className="flex flex-col gap-1">
+          <label className="text-xs text-slate-500">Data de Emissão</label>
+          <div className="flex items-center gap-1.5">
+            <input type="date" value={filtros.dtEmissaoInicio} title="Data de Emissão (início)" className={inputFiltro}
+              onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoInicio: e.target.value }))} />
+            <span className="text-slate-500 text-xs">até</span>
+            <input type="date" value={filtros.dtEmissaoFim} title="Data de Emissão (fim)" className={inputFiltro}
+              onChange={e => setFiltros(prev => ({ ...prev, dtEmissaoFim: e.target.value }))} />
+          </div>
         </div>
         <button
           onClick={() => setSomenteEstornadas(prev => !prev)}
@@ -460,80 +550,49 @@ export default function ProtocolarPage() {
         </button>
         {temFiltro && (
           <button
-            onClick={() => { setFiltros({ numero: '', emissor: '', fazenda: '', responsavel: '', dtEmissaoInicio: '', dtEmissaoFim: '' }); setSomenteEstornadas(false) }}
-            className="text-xs text-slate-500 hover:text-slate-300 px-2 underline"
+            onClick={() => { setFiltros(FILTROS_VAZIOS); setSomenteEstornadas(false) }}
+            className="text-xs text-slate-500 hover:text-slate-300 px-2 py-2 underline"
           >
             Limpar filtros
           </button>
         )}
         {temFiltro && (
-          <span className="text-sm text-slate-500 ml-auto">
+          <span className="text-sm text-slate-500 ml-auto py-2">
             {notasFiltradas.length} de {notas.length} nota(s)
           </span>
         )}
       </div>
 
-      {resultado && (
-        <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-sm rounded-lg px-4 py-3 mb-4">
-          ✓ {resultado}
-        </div>
-      )}
-
-      {/* Table */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-5 py-3 border-b border-slate-800 flex items-center gap-3">
+      {/* Lista */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl">
+        {/* Cabeçalho */}
+        <div className={`${GRID} px-5 py-2.5 border-b border-slate-800 text-xs font-medium text-slate-500`}>
           <input
             type="checkbox"
-            checked={notasFiltradas.length > 0 && notasFiltradas.every(n => selecionadas.has(n.id))}
+            checked={todasSelecionadas}
             onChange={toggleAll}
+            disabled={!notasFiltradas.length}
+            title={todasSelecionadas ? 'Desmarcar todas' : `Selecionar as ${notasFiltradas.length} notas filtradas`}
             className="w-4 h-4 accent-emerald-500"
           />
-          <span className="text-xs font-semibold text-slate-400 uppercase tracking-wide">
-            {loading ? 'Carregando...' : `${notasFiltradas.length} notas sem protocolo`}
-          </span>
+          <SortButton column="numero" sortConfig={sortConfig} onSort={handleSort}>Número</SortButton>
+          <SortButton column="emissor_nome" sortConfig={sortConfig} onSort={handleSort}>
+            Emissor
+            <span className="ml-2 font-normal text-slate-600">
+              {loading ? '' : `${notasFiltradas.length} nota(s) sem protocolo`}
+            </span>
+          </SortButton>
+          <SortButton column="fazenda" sortConfig={sortConfig} onSort={handleSort}>Fazenda</SortButton>
+          <SortButton column="valor" sortConfig={sortConfig} onSort={handleSort} className="justify-end">Valor</SortButton>
+          <SortButton column="dt_emissao" sortConfig={sortConfig} onSort={handleSort}>Emissão</SortButton>
+          <span />
         </div>
 
-        {!loading && notasFiltradas.length > 0 && (
-          <div className="px-5 py-2 border-b border-slate-800 flex items-center gap-4">
-            <div className="w-4 flex-shrink-0" />
-            <div className="flex-1 grid grid-cols-4 gap-4">
-              <button
-                onClick={() => handleSort('numero')}
-                className="flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-300 text-left"
-              >
-                Número <SortIcon column="numero" />
-              </button>
-              <button
-                onClick={() => handleSort('emissor_nome')}
-                className="col-span-2 flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-300 text-left"
-              >
-                Emissor <SortIcon column="emissor_nome" />
-              </button>
-              <button
-                onClick={() => handleSort('fazenda')}
-                className="flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-300 text-left"
-              >
-                Fazenda <SortIcon column="fazenda" />
-              </button>
-            </div>
-            <div className="text-right flex-shrink-0 w-32 flex flex-col items-end gap-0.5">
-              <button
-                onClick={() => handleSort('valor')}
-                className="flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-300"
-              >
-                Valor <SortIcon column="valor" />
-              </button>
-              <button
-                onClick={() => handleSort('dt_emissao')}
-                className="flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-300"
-              >
-                Emissão <SortIcon column="dt_emissao" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {!loading && notasFiltradas.length === 0 ? (
+        {loading ? (
+          <SkeletonList rows={6} />
+        ) : erroCarga ? (
+          <ErrorBox message={erroCarga} onRetry={carregarNotas} />
+        ) : notasFiltradas.length === 0 ? (
           <div className="p-10 text-center text-slate-500 text-sm">
             {notas.length === 0 ? 'Nenhuma nota pendente de protocolo' : 'Nenhuma nota corresponde aos filtros'}
           </div>
@@ -544,56 +603,61 @@ export default function ProtocolarPage() {
               const checked = selecionadas.has(nota.id)
               const formaInvalida = tentouProtocolar && checked && !extra.formaPagamento.trim()
               const ieInvalida = tentouProtocolar && checked && !nota.ie_tomador
-              const rowChanged = getRowChanged(nota)
               const rs = rowState[nota.id]
+              const rowChanged = getRowChanged(nota)
               return (
-                <div key={nota.id} className={`px-5 py-3.5 transition-colors ${checked ? 'bg-emerald-500/5' : 'hover:bg-slate-800/50'}`}>
-                  {/* Row 1: checkbox + nota info */}
-                  <label className="flex items-center gap-4 cursor-pointer">
+                <div key={nota.id} className={`px-5 py-3 transition-colors ${checked ? 'bg-emerald-500/5' : 'hover:bg-slate-800/30'}`}>
+                  {/* Linha 1: dados da nota */}
+                  <div className={GRID}>
                     <input
                       type="checkbox"
                       checked={checked}
                       onChange={e => {
                         const next = new Set(selecionadas)
-                        e.target.checked ? next.add(nota.id) : next.delete(nota.id)
+                        if (e.target.checked) next.add(nota.id)
+                        else next.delete(nota.id)
                         setSelecionadas(next)
                         if (!e.target.checked) setTentouProtocolar(false)
                       }}
-                      className="w-4 h-4 accent-emerald-500 flex-shrink-0"
+                      className="w-4 h-4 accent-emerald-500"
                     />
-                    <div className="flex-1 min-w-0 grid grid-cols-4 gap-4">
-                      <div>
-                        <p className="text-xs text-slate-500">Número</p>
-                        <p className="text-sm text-white font-medium">{nota.numero}</p>
-                      </div>
-                      <div className="col-span-2">
-                        <p className="text-xs text-slate-500">Emissor</p>
-                        <p className="text-sm text-slate-300 truncate">{nota.emissor_nome}</p>
-                      </div>
-                      <div>
-                        <p className="text-xs text-slate-500">Fazenda</p>
-                        <p className="text-sm text-slate-300">
-                          {nota.fazenda_nome || nota.ie_tomador || <span className="text-amber-400">Sem IE</span>}
-                        </p>
-                      </div>
+                    <p className="text-sm text-white font-medium truncate">{nota.numero}</p>
+                    <p className="text-sm text-slate-300 truncate" title={nota.emissor_nome}>{nota.emissor_nome}</p>
+                    <p className="text-sm text-slate-300 truncate">
+                      {nota.fazenda_nome || nota.ie_tomador || <span className="text-amber-400 text-xs">Sem fazenda</span>}
+                    </p>
+                    <p className="text-sm font-semibold text-white text-right">{formatBRL(nota.valor)}</p>
+                    <p className="text-xs text-slate-400">{formatDateBR(nota.dt_emissao)}</p>
+                    <div className="relative">
+                      <button
+                        onMouseDown={e => e.stopPropagation()}
+                        onClick={() => setMenuAberto(prev => prev === nota.id ? null : nota.id)}
+                        title="Mais ações"
+                        className="w-7 h-7 flex items-center justify-center rounded-md text-slate-500 hover:text-white hover:bg-slate-800"
+                      >
+                        ⋯
+                      </button>
+                      {menuAberto === nota.id && (
+                        <div
+                          onMouseDown={e => e.stopPropagation()}
+                          className="absolute right-0 top-8 z-30 w-52 bg-slate-900 border border-slate-700 rounded-lg shadow-xl py-1"
+                        >
+                          <button
+                            onClick={() => {
+                              setMenuAberto(null)
+                              setCancelandoNota({ id: nota.id, numero: nota.numero })
+                              setCancelarStatus('Cancelamento de NF-e homologado')
+                            }}
+                            className="w-full text-left px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 hover:text-red-400"
+                          >
+                            Marcar como cancelada
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div className="text-right flex-shrink-0 w-32">
-                      <p className="text-sm font-semibold text-white">
-                        {Number(nota.valor).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
-                      </p>
-                      <p className="text-xs text-slate-500">{formatDateBR(nota.dt_emissao)}</p>
-                    </div>
-                  </label>
-                  <div className="mt-1 ml-8 flex justify-end">
-                    <button
-                      onClick={() => { setCancelandoNota({ id: nota.id, numero: nota.numero }); setCancelarStatus('Cancelamento de NF-e homologado') }}
-                      className="text-xs text-slate-600 hover:text-red-400 transition-colors"
-                    >
-                      Marcar como cancelada
-                    </button>
                   </div>
 
-                  {/* Estorno warning */}
+                  {/* Aviso de estorno */}
                   {nota.estorno_justificativa && (
                     <div className="mt-2 ml-8 flex items-start gap-2 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
                       <span className="text-red-400 text-xs mt-0.5">⚠</span>
@@ -606,32 +670,16 @@ export default function ProtocolarPage() {
                     </div>
                   )}
 
-                  {/* Row 2: per-note payment fields — one button saves everything below at once */}
-                  <div className="mt-2.5 ml-8 flex gap-3 flex-wrap items-end">
+                  {/* Linha 2: campos editáveis — gravados pelo botão Salvar (ou Enter nos campos de texto) */}
+                  <div className="mt-2 ml-8 flex gap-3 flex-wrap items-end">
                     <div>
-                      <label className="block text-xs text-slate-500 mb-1">Observação</label>
-                      <input
-                        type="text"
-                        value={extra.responsavel}
-                        onChange={e => setExtra(nota.id, { responsavel: e.target.value })}
-                        onKeyDown={e => { if (e.key === 'Enter') salvarNota(nota.id) }}
-                        placeholder="Observação"
-                        className="bg-slate-800 border border-slate-700 text-white text-xs rounded-lg px-2.5 py-1.5 w-36
-                                   placeholder:text-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
-                      />
-                    </div>
-
-                    <div>
-                      <label className={`block text-xs mb-1 ${
-                        ieInvalida ? 'text-red-400 font-medium' : !nota.ie_tomador ? 'text-amber-400 font-medium' : 'text-slate-500'
-                      }`}>
-                        Fazenda (IE){ieInvalida ? ' — obrigatória' : !nota.ie_tomador ? ' — sem IE' : ''}
+                      <label className={`block text-[11px] mb-0.5 ${ieInvalida ? 'text-red-400 font-medium' : !nota.ie_tomador ? 'text-amber-400' : 'text-slate-500'}`}>
+                        Fazenda (IE){ieInvalida ? ' — obrigatória' : ''}
                       </label>
                       <select
                         value={getIeDraft(nota)}
                         onChange={e => setIeDraft(prev => ({ ...prev, [nota.id]: e.target.value }))}
-                        className="bg-slate-800 border border-slate-700 text-white text-xs rounded-lg px-2.5 py-1.5 w-40
-                                   focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+                        className={`${inputRow} w-40 ${ieInvalida ? '!border-red-500/50 !bg-red-500/10' : ''}`}
                       >
                         <option value="">Selecionar...</option>
                         {fazendas.map(f => (
@@ -641,68 +689,71 @@ export default function ProtocolarPage() {
                     </div>
 
                     <div>
-                      <label className={`block text-xs mb-1 ${formaInvalida ? 'text-red-400 font-medium' : 'text-slate-500'}`}>
+                      <label className={`block text-[11px] mb-0.5 ${formaInvalida ? 'text-red-400 font-medium' : 'text-slate-500'}`}>
                         Forma de Pagamento{formaInvalida ? ' — obrigatória' : ''}
                       </label>
                       <select
                         value={extra.formaPagamento}
                         onChange={e => setExtra(nota.id, { formaPagamento: e.target.value })}
-                        className={`text-white text-xs rounded-lg px-2.5 py-1.5 w-40
-                                   focus:outline-none focus:ring-1 transition-colors
-                                   ${formaInvalida
-                                     ? 'bg-red-500/10 border border-red-500/50 focus:ring-red-500/50'
-                                     : 'bg-slate-800 border border-slate-700 focus:ring-emerald-500/50'}`}
+                        className={`${inputRow} w-44 ${formaInvalida ? '!border-red-500/50 !bg-red-500/10' : ''}`}
                       >
                         <option value="">Selecionar...</option>
-                        <option value="BOLETO">BOLETO</option>
-                        <option value="PIX">PIX</option>
-                        <option value="TRANSFERÊNCIA">TRANSFERÊNCIA</option>
-                        <option value="REMESSA ENTREGA FUTURA">REMESSA ENTREGA FUTURA</option>
-                        <option value="PAGA">PAGA</option>
-                        <option value="GARANTIA">GARANTIA</option>
-                        <option value="DEVOLUÇÃO">DEVOLUÇÃO</option>
-                        <option value="OUTRAS SAÍDAS">OUTRAS SAÍDAS</option>
-                        <option value="FECHAMENTO">FECHAMENTO</option>
+                        {FORMAS_PAGAMENTO.map(f => <option key={f} value={f}>{f}</option>)}
                       </select>
                     </div>
+
                     <div>
-                      <label className="block text-xs text-slate-500 mb-1">Pedidos</label>
+                      <label className="block text-[11px] text-slate-500 mb-0.5">Vencimento</label>
+                      <input
+                        type="date"
+                        value={extra.vencimento}
+                        onChange={e => setExtra(nota.id, { vencimento: e.target.value })}
+                        className={inputRow}
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-0.5">Pedidos</label>
                       <input
                         type="text"
                         value={extra.pedidos}
                         onChange={e => setExtra(nota.id, { pedidos: e.target.value })}
                         onKeyDown={e => { if (e.key === 'Enter') salvarNota(nota.id) }}
                         placeholder="Nº pedido"
-                        className="bg-slate-800 border border-slate-700 text-white text-xs rounded-lg px-2.5 py-1.5 w-28
-                                   placeholder:text-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs text-slate-500 mb-1">Vencimento</label>
-                      <input
-                        type="date"
-                        value={extra.vencimento}
-                        onChange={e => setExtra(nota.id, { vencimento: e.target.value })}
-                        className="bg-slate-800 border border-slate-700 text-white text-xs rounded-lg px-2.5 py-1.5
-                                   focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+                        className={`${inputRow} w-28`}
                       />
                     </div>
 
-                    <button
-                      onClick={() => salvarNota(nota.id)}
-                      disabled={rs === 'saving' || (!rowChanged && rs !== 'saved')}
-                      className={`text-xs px-3 py-1.5 rounded-lg border transition-all whitespace-nowrap
-                        ${rs === 'saved'
-                          ? 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10'
-                          : rowChanged
-                            ? 'border-slate-600 text-slate-300 hover:text-white hover:border-slate-400'
-                            : 'border-slate-700 text-slate-600 cursor-not-allowed'}`}
-                    >
-                      {rs === 'saving' ? 'Salvando...' : rs === 'saved' ? '✓ Salvo' : 'Salvar'}
-                    </button>
-                    {rs === 'erro' && (
-                      <p className="text-xs text-red-400">Erro ao salvar</p>
-                    )}
+                    <div className="flex-1 min-w-[10rem]">
+                      <label className="block text-[11px] text-slate-500 mb-0.5">Observação</label>
+                      <input
+                        type="text"
+                        value={extra.responsavel}
+                        onChange={e => setExtra(nota.id, { responsavel: e.target.value })}
+                        onKeyDown={e => { if (e.key === 'Enter') salvarNota(nota.id) }}
+                        placeholder="Observação"
+                        className={`${inputRow} w-full`}
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => salvarNota(nota.id)}
+                        disabled={rs === 'saving' || (!rowChanged && rs !== 'saved')}
+                        className={`text-xs px-3 py-1.5 rounded-lg border transition-all whitespace-nowrap
+                          ${rs === 'saved'
+                            ? 'border-emerald-500/40 text-emerald-400 bg-emerald-500/10'
+                            : rowChanged
+                              ? 'border-emerald-500/50 text-emerald-400 hover:bg-emerald-500/10'
+                              : 'border-slate-700 text-slate-500 cursor-not-allowed'}`}
+                      >
+                        {rs === 'saving' ? 'Salvando...' : rs === 'saved' ? '✓ Salvo' : 'Salvar'}
+                      </button>
+                      {rowChanged && rs !== 'saving' && rs !== 'erro' && (
+                        <span className="text-[11px] text-amber-400 whitespace-nowrap">Alterações não salvas</span>
+                      )}
+                      {rs === 'erro' && <span className="text-xs text-red-400 whitespace-nowrap">Erro ao salvar</span>}
+                    </div>
                   </div>
                 </div>
               )
@@ -710,102 +761,63 @@ export default function ProtocolarPage() {
           </div>
         )}
 
-        {!loading && notasOrdenadas.length > PAGE_SIZE && (
-          <div className="px-5 py-3 border-t border-slate-800 flex items-center justify-between">
-            <span className="text-xs text-slate-500">
-              Página {paginaAtual} de {totalPaginas}
-            </span>
-            <div className="flex gap-2">
-              <button
-                onClick={() => setPagina(p => Math.max(1, p - 1))}
-                disabled={paginaAtual === 1}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white border border-slate-700
-                           hover:border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-all"
-              >
-                Anterior
-              </button>
-              <button
-                onClick={() => setPagina(p => Math.min(totalPaginas, p + 1))}
-                disabled={paginaAtual === totalPaginas}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white border border-slate-700
-                           hover:border-slate-600 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg transition-all"
-              >
-                Próxima
-              </button>
-            </div>
-          </div>
-        )}
+        {!loading && <Pagination pagina={paginaAtual} totalPaginas={totalPaginas} onChange={setPagina} />}
       </div>
+
       {/* Modal: cancelar nota */}
       {cancelandoNota && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 w-full max-w-sm shadow-2xl">
-            <h3 className="text-white font-semibold text-base mb-1">Cancelar nota</h3>
-            <p className="text-slate-400 text-sm mb-5">
-              NF <span className="text-white font-medium">{cancelandoNota.numero}</span> será movida para a tela de Canceladas.
-            </p>
-            <p className="text-xs font-medium text-slate-400 mb-2">Motivo do cancelamento</p>
-            <div className="space-y-2 mb-6">
-              {['Cancelamento de NF-e homologado', 'NFS-e de Substituição Gerada'].map(opt => (
-                <label key={opt} className="flex items-center gap-2.5 cursor-pointer group">
-                  <input
-                    type="radio"
-                    name="cancelar-status"
-                    value={opt}
-                    checked={cancelarStatus === opt}
-                    onChange={() => setCancelarStatus(opt)}
-                    className="accent-emerald-500"
-                  />
-                  <span className="text-sm text-slate-300 group-hover:text-white transition-colors">{opt}</span>
-                </label>
-              ))}
-            </div>
-            <div className="flex gap-2 justify-end">
-              <button
-                onClick={() => setCancelandoNota(null)}
-                disabled={cancelarLoading}
-                className="px-4 py-2 text-sm text-slate-400 hover:text-white border border-slate-700 hover:border-slate-600 rounded-lg transition-all"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={confirmarCancelar}
-                disabled={cancelarLoading}
-                className="px-4 py-2 text-sm bg-red-500/80 hover:bg-red-500 disabled:opacity-50 text-white font-semibold rounded-lg transition-all"
-              >
-                {cancelarLoading ? 'Movendo...' : 'Confirmar'}
-              </button>
-            </div>
+        <Modal
+          title="Cancelar nota"
+          size="max-w-sm"
+          onClose={() => setCancelandoNota(null)}
+          busy={cancelarLoading}
+          footer={<>
+            <ModalCancel onClick={() => setCancelandoNota(null)} disabled={cancelarLoading}>Voltar</ModalCancel>
+            <ModalConfirm variant="danger" onClick={confirmarCancelar} disabled={cancelarLoading}>
+              {cancelarLoading ? 'Movendo...' : 'Confirmar'}
+            </ModalConfirm>
+          </>}
+        >
+          <p className="text-slate-400 text-sm mb-5">
+            NF <span className="text-white font-medium">{cancelandoNota.numero}</span> será movida para a tela de Canceladas.
+          </p>
+          <p className="text-xs font-medium text-slate-400 mb-2">Motivo do cancelamento</p>
+          <div className="space-y-2">
+            {['Cancelamento de NF-e homologado', 'NFS-e de Substituição Gerada'].map(opt => (
+              <label key={opt} className="flex items-center gap-2.5 cursor-pointer group">
+                <input
+                  type="radio"
+                  name="cancelar-status"
+                  value={opt}
+                  checked={cancelarStatus === opt}
+                  onChange={() => setCancelarStatus(opt)}
+                  className="accent-emerald-500"
+                />
+                <span className="text-sm text-slate-300 group-hover:text-white transition-colors">{opt}</span>
+              </label>
+            ))}
           </div>
-        </div>
+        </Modal>
       )}
 
       {/* Modal: excluir notas selecionadas */}
       {confirmandoExclusao && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 w-full max-w-sm shadow-2xl">
-            <h3 className="text-white font-semibold text-base mb-1">Excluir notas</h3>
-            <p className="text-slate-400 text-sm mb-6">
-              {selecionadas.size} nota(s) selecionada(s) será(ão) excluída(s) permanentemente do sistema. Essa ação não pode ser desfeita.
-            </p>
-            <div className="flex gap-2 justify-end">
-              <button
-                onClick={() => setConfirmandoExclusao(false)}
-                disabled={excluindo}
-                className="px-4 py-2 text-sm text-slate-400 hover:text-white border border-slate-700 hover:border-slate-600 rounded-lg transition-all"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={handleExcluir}
-                disabled={excluindo}
-                className="px-4 py-2 text-sm bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold rounded-lg transition-all"
-              >
-                {excluindo ? 'Excluindo...' : 'Excluir'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Modal
+          title="Excluir notas"
+          size="max-w-sm"
+          onClose={() => setConfirmandoExclusao(false)}
+          busy={excluindo}
+          footer={<>
+            <ModalCancel onClick={() => setConfirmandoExclusao(false)} disabled={excluindo} />
+            <ModalConfirm variant="danger" onClick={handleExcluir} disabled={excluindo}>
+              {excluindo ? 'Excluindo...' : `Excluir ${selecionadas.size} nota(s)`}
+            </ModalConfirm>
+          </>}
+        >
+          <p className="text-slate-400 text-sm">
+            {selecionadas.size} nota(s) selecionada(s) será(ão) excluída(s) permanentemente do sistema. Essa ação não pode ser desfeita.
+          </p>
+        </Modal>
       )}
     </div>
   )

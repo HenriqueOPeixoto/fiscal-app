@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useSession } from 'next-auth/react'
 import { limparChave } from '@/lib/notasHelpers'
+import { apiFetch, errMsg, jsonBody } from '@/lib/api'
 
 const emptyForm = () => ({
   numero: '',
@@ -24,7 +25,9 @@ export default function IncluirNotaPage() {
   const perfil = (session?.user as any)?.perfil
 
   useEffect(() => {
-    fetch('/api/fazendas').then(r => r.json()).then(setFazendas)
+    apiFetch('/api/fazendas')
+      .then(setFazendas)
+      .catch(e => setResultado({ error: errMsg(e, 'Erro ao carregar as fazendas') }))
   }, [])
 
   if (perfil === 'fiscal') {
@@ -46,15 +49,15 @@ export default function IncluirNotaPage() {
     setSalvando(true)
     setResultado(null)
 
-    const res = await fetch('/api/notas/manual', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(form),
-    })
-    const data = await res.json()
-    setResultado(res.ok ? { ok: true } : { error: data.error })
-    if (res.ok) setForm(emptyForm())
-    setSalvando(false)
+    try {
+      await apiFetch('/api/notas/manual', jsonBody('POST', form))
+      setResultado({ ok: true })
+      setForm(emptyForm())
+    } catch (e) {
+      setResultado({ error: errMsg(e, 'Erro ao incluir a nota') })
+    } finally {
+      setSalvando(false)
+    }
   }
 
   return (
@@ -175,8 +178,8 @@ export default function IncluirNotaPage() {
         <button
           type="submit"
           disabled={salvando}
-          className="bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/30 disabled:cursor-not-allowed
-                     text-slate-950 font-semibold rounded-lg px-5 py-2.5 text-sm transition-all"
+          className="bg-emerald-500 hover:brightness-110 disabled:bg-emerald-500/30 disabled:cursor-not-allowed
+                     text-on-accent font-semibold rounded-lg px-5 py-2.5 text-sm transition-all"
         >
           {salvando ? 'Salvando...' : 'Incluir Nota'}
         </button>

@@ -31,10 +31,22 @@ export default function ImportarPage() {
     const form = new FormData()
     form.append('file', file)
 
-    const res = await fetch('/api/notas', { method: 'POST', body: form })
-    const data = await res.json()
-    setResultado(data)
-    setLoading(false)
+    try {
+      // A API devolve { error, debug } em caso de falha — mantém o objeto para exibir o diagnóstico
+      const res = await fetch('/api/notas', { method: 'POST', body: form })
+      const data = await res.json().catch(() => null)
+      if (!data) {
+        setResultado({ error: `Erro ${res.status} ao importar o arquivo` })
+      } else if (!res.ok && !data.error) {
+        setResultado({ ...data, error: `Erro ${res.status} ao importar o arquivo` })
+      } else {
+        setResultado(data)
+      }
+    } catch {
+      setResultado({ error: 'Falha de conexão com o servidor' })
+    } finally {
+      setLoading(false)
+    }
   }
 
   function handleDrop(e: React.DragEvent) {
@@ -128,8 +140,8 @@ export default function ImportarPage() {
         <button
           onClick={handleImport}
           disabled={!file || loading}
-          className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/30 disabled:cursor-not-allowed
-                     text-slate-950 font-semibold rounded-lg px-4 py-2.5 text-sm transition-all"
+          className="flex-1 bg-emerald-500 hover:brightness-110 disabled:bg-emerald-500/30 disabled:cursor-not-allowed
+                     text-on-accent font-semibold rounded-lg px-4 py-2.5 text-sm transition-all"
         >
           {loading ? 'Importando...' : 'Importar Notas'}
         </button>

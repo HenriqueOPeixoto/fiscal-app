@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import { useSession } from 'next-auth/react'
+import { apiFetch, errMsg, jsonBody } from '@/lib/api'
+import { useToast } from '@/components/ui/Toast'
+import Modal, { ModalCancel, ModalConfirm } from '@/components/ui/Modal'
 
 export default function FazendasPage() {
   const { data: session } = useSession()
@@ -9,16 +12,21 @@ export default function FazendasPage() {
   const [loading, setLoading] = useState(true)
   const [form, setForm] = useState({ nome: '', ieTomador: '' })
   const [salvando, setSalvando] = useState(false)
-  const [msg, setMsg] = useState('')
   const [editando, setEditando] = useState<{ id: string; nome: string; ieTomador: string } | null>(null)
   const [excluindoId, setExcluindoId] = useState<string | null>(null)
+  const [confirmandoExclusao, setConfirmandoExclusao] = useState<{ id: string; nome: string } | null>(null)
+  const toast = useToast()
 
   const perfil = (session?.user as any)?.perfil
 
   async function carregar() {
-    const data = await fetch('/api/fazendas').then(r => r.json())
-    setFazendas(data)
-    setLoading(false)
+    try {
+      setFazendas(await apiFetch('/api/fazendas'))
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao carregar as fazendas'))
+    } finally {
+      setLoading(false)
+    }
   }
 
   useEffect(() => { if (perfil === 'admin') carregar() }, [perfil])
@@ -36,47 +44,47 @@ export default function FazendasPage() {
   async function criar(e: React.FormEvent) {
     e.preventDefault()
     setSalvando(true)
-    setMsg('')
-    const res = await fetch('/api/fazendas', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(form),
-    })
-    const data = await res.json()
-    if (res.ok) {
-      setMsg('Fazenda cadastrada com sucesso!')
+    try {
+      await apiFetch('/api/fazendas', jsonBody('POST', form))
+      toast.success('Fazenda cadastrada')
       setForm({ nome: '', ieTomador: '' })
       await carregar()
-    } else {
-      setMsg(data.error || 'Erro ao cadastrar')
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao cadastrar'))
+    } finally {
+      setSalvando(false)
     }
-    setSalvando(false)
   }
 
   async function salvarEdicao() {
     if (!editando) return
     setSalvando(true)
-    setMsg('')
-    const res = await fetch(`/api/fazendas/${editando.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nome: editando.nome, ieTomador: editando.ieTomador }),
-    })
-    const data = await res.json()
-    if (res.ok) {
+    try {
+      await apiFetch(`/api/fazendas/${editando.id}`, jsonBody('PATCH', { nome: editando.nome, ieTomador: editando.ieTomador }))
+      toast.success('Fazenda atualizada')
       setEditando(null)
       await carregar()
-    } else {
-      setMsg(data.error || 'Erro ao salvar')
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao salvar'))
+    } finally {
+      setSalvando(false)
     }
-    setSalvando(false)
   }
 
-  async function excluir(id: string) {
+  async function excluir() {
+    if (!confirmandoExclusao) return
+    const { id, nome } = confirmandoExclusao
     setExcluindoId(id)
-    await fetch(`/api/fazendas/${id}`, { method: 'DELETE' })
-    setExcluindoId(null)
-    await carregar()
+    try {
+      await apiFetch(`/api/fazendas/${id}`, { method: 'DELETE' })
+      toast.success(`Fazenda "${nome}" excluída`)
+      setConfirmandoExclusao(null)
+      await carregar()
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao excluir a fazenda'))
+    } finally {
+      setExcluindoId(null)
+    }
   }
 
   return (
@@ -119,17 +127,12 @@ export default function FazendasPage() {
           <button
             type="submit"
             disabled={salvando}
-            className="bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/30
-                       text-slate-950 font-semibold text-sm rounded-lg px-4 py-2 transition-all"
+            className="bg-emerald-500 hover:brightness-110 disabled:bg-emerald-500/30
+                       text-on-accent font-semibold text-sm rounded-lg px-4 py-2 transition-all"
           >
             {salvando ? 'Salvando...' : 'Cadastrar'}
           </button>
         </form>
-        {msg && (
-          <p className={`text-xs mt-3 ${msg.includes('sucesso') ? 'text-emerald-400' : 'text-red-400'}`}>
-            {msg}
-          </p>
-        )}
       </div>
 
       {/* List */}
@@ -196,12 +199,11 @@ export default function FazendasPage() {
                       Editar
                     </button>
                     <button
-                      onClick={() => excluir(f.id)}
-                      disabled={excluindoId === f.id}
+                      onClick={() => setConfirmandoExclusao({ id: f.id, nome: f.nome })}
                       className="text-xs text-red-400 hover:text-red-300 border border-red-900/50
-                                 hover:border-red-700 disabled:opacity-50 px-3 py-1.5 rounded-lg transition-all"
+                                 hover:border-red-700 px-3 py-1.5 rounded-lg transition-all"
                     >
-                      {excluindoId === f.id ? '...' : 'Excluir'}
+                      Excluir
                     </button>
                   </div>
                 </>
@@ -210,6 +212,25 @@ export default function FazendasPage() {
           ))}
         </div>
       </div>
+
+      {confirmandoExclusao && (
+        <Modal
+          title="Excluir fazenda"
+          onClose={() => setConfirmandoExclusao(null)}
+          busy={!!excluindoId}
+          footer={<>
+            <ModalCancel onClick={() => setConfirmandoExclusao(null)} disabled={!!excluindoId} />
+            <ModalConfirm variant="danger" onClick={excluir} disabled={!!excluindoId}>
+              {excluindoId ? 'Excluindo...' : 'Excluir'}
+            </ModalConfirm>
+          </>}
+        >
+          <p className="text-sm text-slate-400">
+            A fazenda <span className="text-white font-medium">{confirmandoExclusao.nome}</span> será excluída.
+            Essa ação não pode ser desfeita.
+          </p>
+        </Modal>
+      )}
     </div>
   )
 }

@@ -62,8 +62,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     registrar('vencimento', 'Vencimento', body.vencimento || null, atual.vencimento)
   }
 
+  // Nada mudou: responde sucesso sem gravar nem registrar log
+  // (o salvamento automático e a edição em lote podem reenviar valores iguais aos atuais)
   if (!updates.length) {
-    return NextResponse.json({ error: 'Nada para atualizar' }, { status: 400 })
+    return NextResponse.json({ success: true, semAlteracoes: true })
   }
 
   args.push(id)

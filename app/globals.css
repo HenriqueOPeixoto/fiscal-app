@@ -1,1 +1,52 @@
 @import "tailwindcss";
+
+/* Texto sobre botões de destaque (verde): escuro nos dois temas */
+@theme {
+  --color-on-accent: #020617;
+}
+
+html {
+  color-scheme: dark;
+}
+
+/*
+ * Tema claro
+ * As telas usam a paleta do tema escuro (slate-950 = fundo, white = texto principal...).
+ * Em vez de duplicar classes com variantes, redefinimos as variáveis de cor do Tailwind
+ * quando <html> tem a classe "light": a escala slate é invertida e os tons de destaque
+ * usados como texto (300/400) ficam mais escuros para manter contraste sobre fundo claro.
+ */
+html.light {
+  color-scheme: light;
+
+  /* Neutros */
+  --color-white: #0f172a;      /* texto principal */
+  --color-slate-100: #0f172a;
+  --color-slate-200: #1e293b;
+  --color-slate-300: #334155;
+  --color-slate-400: #475569;
+  --color-slate-500: #64748b;
+  --color-slate-600: #94a3b8;
+  --color-slate-700: #cbd5e1;  /* bordas de campos */
+  --color-slate-800: #e2e8f0;  /* bordas de cartões, fundos de campos, divisórias */
+  --color-slate-900: #ffffff;  /* cartões, sidebar */
+  --color-slate-950: #f1f5f9;  /* fundo da página */
+
+  /* Destaques usados como texto/borda */
+  --color-emerald-300: #065f46;
+  --color-emerald-400: #047857;
+  --color-emerald-700: #6ee7b7;
+  --color-emerald-900: #a7f3d0;
+
+  --color-red-300: #991b1b;
+  --color-red-400: #b91c1c;
+  --color-red-700: #fca5a5;
+  --color-red-900: #fecaca;
+
+  --color-amber-400: #b45309;
+  --color-blue-400: #1d4ed8;
+  --color-purple-400: #7e22ce;
+  --color-orange-400: #c2410c;
+  --color-teal-300: #115e59;
+  --color-teal-400: #0f766e;
+}

@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import { useSession } from 'next-auth/react'
+import { apiFetch, errMsg, jsonBody } from '@/lib/api'
+import { useToast } from '@/components/ui/Toast'
+import Modal, { ModalCancel, ModalConfirm } from '@/components/ui/Modal'
 
 export default function AdminPage() {
   const { data: session } = useSession()
@@ -9,7 +12,7 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true)
   const [novoForm, setNovoForm] = useState({ nome: '', email: '', senha: '', perfil: 'fiscal' })
   const [criando, setCriando] = useState(false)
-  const [msg, setMsg] = useState('')
+  const toast = useToast()
   const [alterandoPerfil, setAlterandoPerfil] = useState<string | null>(null)
   const [resetandoSenha, setResetandoSenha] = useState<{ id: string; nome: string } | null>(null)
   const [novaSenha, setNovaSenha] = useState('')
@@ -17,13 +20,18 @@ export default function AdminPage() {
 
   const perfil = (session?.user as any)?.perfil
 
-  useEffect(() => {
-    if (perfil === 'admin') {
-      fetch('/api/usuarios').then(r => r.json()).then(data => {
-        setUsuarios(data)
-        setLoading(false)
-      })
+  async function recarregar() {
+    try {
+      setUsuarios(await apiFetch('/api/usuarios'))
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao carregar usuários'))
+    } finally {
+      setLoading(false)
     }
+  }
+
+  useEffect(() => {
+    if (perfil === 'admin') recarregar()
   }, [perfil])
 
   if (perfil !== 'admin') {
@@ -39,57 +47,54 @@ export default function AdminPage() {
   async function criarUsuario(e: React.FormEvent) {
     e.preventDefault()
     setCriando(true)
-    setMsg('')
-    const res = await fetch('/api/usuarios', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(novoForm),
-    })
-    const data = await res.json()
-    if (res.ok) {
-      setMsg('Usuário criado com sucesso!')
+    try {
+      await apiFetch('/api/usuarios', jsonBody('POST', novoForm))
+      toast.success('Usuário criado')
       setNovoForm({ nome: '', email: '', senha: '', perfil: 'fiscal' })
-      const updated = await fetch('/api/usuarios').then(r => r.json())
-      setUsuarios(updated)
-    } else {
-      setMsg(data.error || 'Erro ao criar usuário')
+      await recarregar()
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao criar usuário'))
+    } finally {
+      setCriando(false)
     }
-    setCriando(false)
   }
 
   async function toggleAtivo(id: string, ativo: boolean) {
-    await fetch('/api/usuarios', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, ativo: !ativo }),
-    })
-    const updated = await fetch('/api/usuarios').then(r => r.json())
-    setUsuarios(updated)
+    try {
+      await apiFetch('/api/usuarios', jsonBody('PATCH', { id, ativo: !ativo }))
+      toast.success(ativo ? 'Usuário desativado' : 'Usuário ativado')
+      await recarregar()
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao alterar o usuário'))
+    }
   }
 
   async function alterarPerfil(id: string, perfil: string) {
     setAlterandoPerfil(id)
-    await fetch('/api/usuarios', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, perfil }),
-    })
-    const updated = await fetch('/api/usuarios').then(r => r.json())
-    setUsuarios(updated)
-    setAlterandoPerfil(null)
+    try {
+      await apiFetch('/api/usuarios', jsonBody('PATCH', { id, perfil }))
+      toast.success('Perfil alterado')
+      await recarregar()
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao alterar o perfil'))
+    } finally {
+      setAlterandoPerfil(null)
+    }
   }
 
   async function confirmarResetSenha() {
     if (!resetandoSenha || !novaSenha.trim()) return
     setResetLoading(true)
-    await fetch('/api/usuarios', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: resetandoSenha.id, senha: novaSenha }),
-    })
-    setResetLoading(false)
-    setResetandoSenha(null)
-    setNovaSenha('')
+    try {
+      await apiFetch('/api/usuarios', jsonBody('PATCH', { id: resetandoSenha.id, senha: novaSenha }))
+      toast.success(`Senha de ${resetandoSenha.nome} redefinida`)
+      setResetandoSenha(null)
+      setNovaSenha('')
+    } catch (e) {
+      toast.error(errMsg(e, 'Erro ao redefinir a senha'))
+    } finally {
+      setResetLoading(false)
+    }
   }
 
   const PERFIL_BADGE: Record<string, string> = {
@@ -149,17 +154,12 @@ export default function AdminPage() {
           <button
             type="submit"
             disabled={criando}
-            className="bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/30 text-slate-950
+            className="bg-emerald-500 hover:brightness-110 disabled:bg-emerald-500/30 text-on-accent
                        font-semibold text-sm rounded-lg px-4 py-2 transition-all"
           >
             {criando ? 'Criando...' : 'Criar'}
           </button>
         </form>
-        {msg && (
-          <p className={`text-xs mt-3 ${msg.includes('sucesso') ? 'text-emerald-400' : 'text-red-400'}`}>
-            {msg}
-          </p>
-        )}
       </div>
 
       {/* Users table */}
@@ -214,40 +214,32 @@ export default function AdminPage() {
 
       {/* Modal: redefinir senha */}
       {resetandoSenha && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 w-full max-w-sm shadow-2xl">
-            <h3 className="text-white font-semibold text-base mb-1">Redefinir senha</h3>
-            <p className="text-slate-400 text-sm mb-5">
-              Nova senha para <span className="text-white font-medium">{resetandoSenha.nome}</span>.
-            </p>
-            <input
-              type="password"
-              value={novaSenha}
-              onChange={e => setNovaSenha(e.target.value)}
-              placeholder="Nova senha"
-              autoFocus
-              className="w-full bg-slate-800 border border-slate-700 text-white text-sm rounded-lg px-3 py-2.5 mb-6
-                         placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-            />
-            <div className="flex gap-2 justify-end">
-              <button
-                onClick={() => { setResetandoSenha(null); setNovaSenha('') }}
-                disabled={resetLoading}
-                className="px-4 py-2 text-sm text-slate-400 hover:text-white border border-slate-700 hover:border-slate-600 rounded-lg transition-all"
-              >
-                Cancelar
-              </button>
-              <button
-                onClick={confirmarResetSenha}
-                disabled={!novaSenha.trim() || resetLoading}
-                className="px-4 py-2 text-sm bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/30 disabled:cursor-not-allowed
-                           text-slate-950 font-semibold rounded-lg transition-all"
-              >
-                {resetLoading ? 'Salvando...' : 'Confirmar'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <Modal
+          title="Redefinir senha"
+          size="max-w-sm"
+          onClose={() => { setResetandoSenha(null); setNovaSenha('') }}
+          busy={resetLoading}
+          footer={<>
+            <ModalCancel onClick={() => { setResetandoSenha(null); setNovaSenha('') }} disabled={resetLoading} />
+            <ModalConfirm onClick={confirmarResetSenha} disabled={!novaSenha.trim() || resetLoading}>
+              {resetLoading ? 'Salvando...' : 'Confirmar'}
+            </ModalConfirm>
+          </>}
+        >
+          <p className="text-slate-400 text-sm mb-5">
+            Nova senha para <span className="text-white font-medium">{resetandoSenha.nome}</span>.
+          </p>
+          <input
+            type="password"
+            value={novaSenha}
+            onChange={e => setNovaSenha(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') confirmarResetSenha() }}
+            placeholder="Nova senha"
+            autoFocus
+            className="w-full bg-slate-800 border border-slate-700 text-white text-sm rounded-lg px-3 py-2.5
+                       placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+          />
+        </Modal>
       )}
     </div>
   )

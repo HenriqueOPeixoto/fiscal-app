@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { signOut, useSession } from 'next-auth/react'
+import { ThemeIcon, useTema } from '@/components/ThemeToggle'
+import BoasVindas from '@/components/BoasVindas'
 
 const NAV = {
   compras: [
@@ -34,6 +36,8 @@ const NAV = {
 }
 
 const COLLAPSE_KEY = 'sidebar-collapsed'
+// Primeiro item da seção "Administração" (só existe no menu do admin)
+const ADMIN_SECTION_START = '/admin'
 
 export default function Sidebar() {
   const pathname = usePathname()
@@ -43,6 +47,7 @@ export default function Sidebar() {
 
   const [collapsed, setCollapsed] = useState(false)
   const [hovering, setHovering] = useState(false)
+  const [tema, alternarTema] = useTema()
 
   useEffect(() => {
     if (localStorage.getItem(COLLAPSE_KEY) === '1') setCollapsed(true)
@@ -58,6 +63,14 @@ export default function Sidebar() {
   }
 
   const expanded = !collapsed || hovering
+
+  // Ativo na rota exata ou em sub-rotas — exceto quando outro item do menu casa de forma mais específica
+  // (ex.: em /admin/fazendas acende só "Fazendas", não "Usuários")
+  const isActive = (href: string) => {
+    if (pathname === href) return true
+    if (!pathname.startsWith(href + '/')) return false
+    return !links.some(l => l.href !== href && l.href.startsWith(href + '/') && (pathname === l.href || pathname.startsWith(l.href + '/')))
+  }
 
   return (
     <>
@@ -104,10 +117,16 @@ export default function Sidebar() {
         {/* Nav */}
         <nav className="flex-1 p-3 space-y-0.5">
           {links.map(link => {
-            const active = pathname === link.href
+            const active = isActive(link.href)
+            const inicioAdmin = link.href === ADMIN_SECTION_START
             return (
+              <div key={link.href}>
+              {inicioAdmin && (
+                expanded
+                  ? <p className="px-3 pt-4 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Administração</p>
+                  : <div className="my-3 mx-2 border-t border-slate-800" />
+              )}
               <Link
-                key={link.href}
                 href={link.href}
                 title={!expanded ? link.label : undefined}
                 className={`flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-all whitespace-nowrap ${
@@ -123,6 +142,7 @@ export default function Sidebar() {
                 </svg>
                 {expanded && link.label}
               </Link>
+              </div>
             )
           })}
         </nav>
@@ -141,6 +161,17 @@ export default function Sidebar() {
             )}
           </div>
           <button
+            onClick={alternarTema}
+            title={!expanded ? (tema === 'claro' ? 'Tema escuro' : 'Tema claro') : undefined}
+            className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-slate-400
+                       hover:text-white hover:bg-slate-800 transition-all whitespace-nowrap ${
+                         !expanded ? 'justify-center' : ''
+                       }`}
+          >
+            <ThemeIcon tema={tema} />
+            {expanded && (tema === 'claro' ? 'Tema escuro' : 'Tema claro')}
+          </button>
+          <button
             onClick={() => { sessionStorage.clear(); signOut({ callbackUrl: '/login' }) }}
             title={!expanded ? 'Sair' : undefined}
             className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-slate-400
@@ -156,6 +187,9 @@ export default function Sidebar() {
           </button>
         </div>
       </aside>
+
+      {/* Aviso de nova versão — exibido uma única vez por usuário */}
+      <BoasVindas />
     </>
   )
 }

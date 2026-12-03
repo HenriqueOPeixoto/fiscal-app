@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { signIn } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
+import ThemeToggle from '@/components/ThemeToggle'
 
 export default function LoginPage() {
   const [email, setEmail] = useState('')
@@ -16,22 +17,31 @@ export default function LoginPage() {
     setLoading(true)
     setErro('')
 
-    const res = await signIn('credentials', {
-      email,
-      password: senha,
-      redirect: false,
-    })
+    try {
+      const res = await signIn('credentials', {
+        email,
+        password: senha,
+        redirect: false,
+      })
 
-    if (res?.error) {
-      setErro('Email ou senha incorretos')
+      if (res?.error) {
+        setErro('Email ou senha incorretos')
+        setLoading(false)
+      } else if (!res?.ok) {
+        setErro('Não foi possível entrar. Tente novamente.')
+        setLoading(false)
+      } else {
+        router.push('/dashboard')
+      }
+    } catch {
+      setErro('Falha de conexão com o servidor')
       setLoading(false)
-    } else {
-      router.push('/dashboard')
     }
   }
 
   return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+      <ThemeToggle className="fixed top-4 right-4" />
       <div className="w-full max-w-sm">
         {/* Logo / Header */}
         <div className="text-center mb-10">
@@ -83,8 +93,8 @@ export default function LoginPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full bg-emerald-500 hover:bg-emerald-400 disabled:bg-emerald-500/50
-                       text-slate-950 font-semibold rounded-lg px-4 py-2.5 text-sm
+            className="w-full bg-emerald-500 hover:brightness-110 disabled:bg-emerald-500/50
+                       text-on-accent font-semibold rounded-lg px-4 py-2.5 text-sm
                        transition-all duration-150 disabled:cursor-not-allowed"
           >
             {loading ? 'Entrando...' : 'Entrar'}
