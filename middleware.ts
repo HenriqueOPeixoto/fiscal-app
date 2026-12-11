@@ -28,6 +28,6 @@ export default withAuth(
 export const config = {
   matcher: [
     '/dashboard/:path*', '/importar/:path*', '/incluir-nota/:path*', '/protocolar/:path*',
-    '/fiscal/:path*', '/admin/:path*', '/relatorio/:path*', '/canceladas/:path*',
+    '/fiscal/:path*', '/admin/:path*', '/relatorio/:path*', '/canceladas/:path*', '/logs/:path*',
   ],
 }

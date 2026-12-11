@@ -120,7 +120,7 @@ export default function LogsPage() {
   const { inicio, fim } = intervaloDoPeriodo(filtros)
 
   useEffect(() => {
-    if (perfil !== 'admin') return
+    if (!perfil) return
     const params = new URLSearchParams({ pagina: String(pagina), pageSize: String(PAGE_SIZE) })
     if (filtros.q.trim()) params.set('q', filtros.q.trim())
     if (inicio) params.set('inicio', inicio)
@@ -143,16 +143,6 @@ export default function LogsPage() {
       .finally(() => { if (!cancelado) setLoading(false) })
     return () => { cancelado = true }
   }, [perfil, pagina, filtros.q, filtros.tipo, filtros.usuario, inicio, fim, recarga])
-
-  if (perfil !== 'admin') {
-    return (
-      <div className="p-8">
-        <div className="bg-red-500/10 border border-red-500/20 text-red-400 rounded-xl p-5 text-sm">
-          Acesso exclusivo para administradores.
-        </div>
-      </div>
-    )
-  }
 
   const termos = filtros.q.trim().split(/\s+/).filter(Boolean)
   const totalPaginas = Math.max(1, Math.ceil(total / PAGE_SIZE))

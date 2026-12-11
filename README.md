@@ -107,7 +107,7 @@ Se `XML_WATCH_FOLDER` estiver configurada, o servidor monitora essa pasta em bac
 | Estornar protocolo (devolve ao Compras) | ❌ | ✅ (se o lançamento estiver livre ou for seu) | ✅ (qualquer um) |
 | Gerenciar usuários | ❌ | ❌ | ✅ |
 | Gerenciar fazendas | ❌ | ❌ | ✅ |
-| Ver Logs | ❌ | ❌ | ✅ |
+| Ver Logs | ✅ | ✅ | ✅ |
 
 ---
 
@@ -125,7 +125,7 @@ Se `XML_WATCH_FOLDER` estiver configurada, o servidor monitora essa pasta em bac
     /relatorio                → relatório consolidado por nota
     /usuarios                 → gestão de usuários (Admin)
     /fazendas                  → CRUD de fazendas (Admin)
-    /logs                       → auditoria (Admin)
+    /logs                       → auditoria (todos os perfis)
     /data-servidor               → data atual do servidor
   /dashboard                → visão geral com indicadores do mês
   /importar                 → upload do Excel (Compras)
@@ -134,9 +134,9 @@ Se `XML_WATCH_FOLDER` estiver configurada, o servidor monitora essa pasta em bac
   /fiscal                    → lançamentos do Fiscal
   /canceladas                → notas canceladas/substituídas
   /relatorio                  → relatório consolidado (todos os perfis)
+  /logs                       → auditoria (todos os perfis)
   /admin                      → gestão de usuários
   /admin/fazendas               → gestão de fazendas
-  /admin/logs                    → auditoria
   /login                      → página de login
 /components
   Sidebar.tsx                → navegação lateral (recolhível, com preview ao passar o mouse)

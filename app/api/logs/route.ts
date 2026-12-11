@@ -29,8 +29,8 @@ function escapeLike(s: string) {
  */
 export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions)
-  if (!session || (session.user as any).perfil !== 'admin') {
-    return NextResponse.json({ error: 'Sem permissão' }, { status: 403 })
+  if (!session) {
+    return NextResponse.json({ error: 'Não autenticado' }, { status: 401 })
   }
 
   const sp = new URL(req.url).searchParams
