@@ -49,3 +49,6 @@ next-env.d.ts
 # arquivos das notas fiscais
 /xml/
 /pdf/
+
+# arquivos de versão
+*.zip
