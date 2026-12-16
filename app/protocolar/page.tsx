@@ -125,7 +125,12 @@ export default function ProtocolarPage() {
   // Fecha o menu "⋯" ao clicar fora
   useEffect(() => {
     if (!menuAberto) return
-    const fechar = () => setMenuAberto(null)
+    // O React (App Router) escuta eventos no próprio document, então stopPropagation
+    // no onMouseDown não impede este listener — por isso verificamos o alvo.
+    const fechar = (e: MouseEvent) => {
+      if ((e.target as Element | null)?.closest?.('[data-menu-acoes]')) return
+      setMenuAberto(null)
+    }
     document.addEventListener('mousedown', fechar)
     return () => document.removeEventListener('mousedown', fechar)
   }, [menuAberto])
@@ -628,9 +633,8 @@ export default function ProtocolarPage() {
                     </p>
                     <p className="text-sm font-semibold text-white text-right">{formatBRL(nota.valor)}</p>
                     <p className="text-xs text-slate-400">{formatDateBR(nota.dt_emissao)}</p>
-                    <div className="relative">
+                    <div className="relative" data-menu-acoes>
                       <button
-                        onMouseDown={e => e.stopPropagation()}
                         onClick={() => setMenuAberto(prev => prev === nota.id ? null : nota.id)}
                         title="Mais ações"
                         className="w-7 h-7 flex items-center justify-center rounded-md text-slate-500 hover:text-white hover:bg-slate-800"
@@ -639,7 +643,6 @@ export default function ProtocolarPage() {
                       </button>
                       {menuAberto === nota.id && (
                         <div
-                          onMouseDown={e => e.stopPropagation()}
                           className="absolute right-0 top-8 z-30 w-52 bg-slate-900 border border-slate-700 rounded-lg shadow-xl py-1"
                         >
                           <button
